@@ -514,6 +514,113 @@ void main() {
     },
   );
 
+  group('editing a name with its parts (api4webtrees 46, #28)', () {
+    Map<String, dynamic> withName(Map<String, dynamic>? nameParts) {
+      final json = personJson('I1');
+      json['facts'] = <dynamic>[
+        {
+          'id': 'n1',
+          'tag': 'NAME',
+          'label': 'Name',
+          'value': 'Hans /Muster/',
+          'nameParts': nameParts,
+        },
+        for (final fact in (json['facts'] as List).cast<Map<String, dynamic>>())
+          if (fact['tag'] != 'NAME') fact,
+      ];
+      return json;
+    }
+
+    const parts = {
+      'prefix': null,
+      'given': 'Hans Peter Josef',
+      'nickname': null,
+      'surnamePrefix': null,
+      'surname': 'Muster',
+      'suffix': null,
+      'callName': 'Hans',
+    };
+
+    Future<void> openForm(WidgetTester tester, {required int apiLevel}) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      when(() => client.info('Famtree')).thenAnswer((_) async => {'api': apiLevel, 'trees': <dynamic>[]});
+      when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => withName(parts));
+      when(
+        () => client.postFact(
+          'Famtree',
+          'I1',
+          factId: any(named: 'factId'),
+          tag: any(named: 'tag'),
+          value: any(named: 'value'),
+          date: any(named: 'date'),
+          place: any(named: 'place'),
+          nameParts: any(named: 'nameParts'),
+        ),
+      ).thenAnswer((_) async => {'ok': true});
+      await container.read(apiLevelProvider.future);
+      await pumpScreen(tester);
+      await openEditMode(tester);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('shows the name as stored and its parts; only a changed part is sent, GIVN stays', (tester) async {
+      await openForm(tester, apiLevel: 46);
+
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('nameAsShown'))).controller!.text, 'Hans /Muster/');
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('namePart_given'))).controller!.text, 'Hans Peter Josef');
+      expect(find.byKey(const ValueKey('namePart_callName')), findsOneWidget); // holds something
+      expect(find.byKey(const ValueKey('namePart_prefix')), findsNothing); // empty: behind "Weitere Namensteile"
+
+      await tester.tap(find.text('Weitere Namensteile'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('namePart_prefix')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('nameAsShown')), 'Hans /Beispiel/');
+      await tester.enterText(find.byKey(const ValueKey('namePart_surname')), 'Beispiel');
+      await tester.tap(find.text('Speichern'));
+      await tester.pumpAndSettle();
+
+      verify(
+        () => client.postFact(
+          'Famtree',
+          'I1',
+          factId: 'n1',
+          tag: 'NAME',
+          value: 'Hans /Beispiel/',
+          date: null,
+          place: null,
+          nameParts: {'surname': 'Beispiel'},
+        ),
+      ).called(1);
+    });
+
+    testWidgets('an older server: given name and surname from the name, no parts sent', (tester) async {
+      await openForm(tester, apiLevel: 45);
+
+      expect(find.byKey(const ValueKey('nameAsShown')), findsNothing);
+      expect(find.widgetWithText(TextField, 'Vorname'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, 'Nachname'), 'Beispiel');
+      await tester.tap(find.text('Speichern'));
+      await tester.pumpAndSettle();
+
+      verify(
+        () => client.postFact(
+          'Famtree',
+          'I1',
+          factId: 'n1',
+          tag: 'NAME',
+          value: 'Hans /Beispiel/',
+          date: null,
+          place: null,
+          nameParts: null,
+        ),
+      ).called(1);
+    });
+  });
+
   testWidgets('further names - married name, change of name - show under "Mehr anzeigen"', (tester) async {
     final json = personJson('I1');
     json['facts'] = <dynamic>[
@@ -539,6 +646,59 @@ void main() {
     expect(find.text('Anna Beispiel'), findsOneWidget);
     expect(find.text('Namensänderung'), findsOneWidget);
     expect(find.text('Anna Muster-Beispiel'), findsOneWidget);
+  });
+
+  testWidgets('every name with its parts as stored (nameParts, api4webtrees #27)', (tester) async {
+    Map<String, dynamic> parts({String? prefix, String? given, String? callName, String? nickname, String? surname}) => {
+      'prefix': prefix,
+      'given': given,
+      'nickname': nickname,
+      'surnamePrefix': null,
+      'surname': surname,
+      'suffix': null,
+      'callName': callName,
+    };
+    final json = personJson('I1');
+    json['facts'] = <dynamic>[
+      for (final fact in (json['facts'] as List).cast<Map<String, dynamic>>())
+        if (fact['tag'] != 'NAME') fact,
+      {
+        'tag': 'NAME',
+        'label': 'Name',
+        'value': 'Georg /Czedik/',
+        'nameParts': parts(prefix: 'Prof.', given: 'Georg Hermann Franz', callName: 'Georg', surname: 'Czedik'),
+      },
+      {
+        'tag': 'NAME',
+        'label': 'Name',
+        'type': 'married',
+        'typeLabel': 'Ehename',
+        'value': 'Georg /Ebbs/',
+        'nameParts': parts(given: 'Georg', nickname: 'Schorsch', surname: 'Ebbs'),
+      },
+    ];
+    when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => json);
+
+    await pumpScreen(tester);
+    expect(find.text('Georg Hermann Franz'), findsNothing);
+    await tester.tap(find.textContaining('Mehr anzeigen'));
+    await tester.pumpAndSettle();
+
+    // The given names from GIVN, not the value's "Georg".
+    expect(find.text('Georg Hermann Franz'), findsOneWidget);
+    expect(find.text('Namenspräfix'), findsOneWidget);
+    expect(find.text('Prof.'), findsOneWidget);
+    expect(find.text('Rufname'), findsOneWidget);
+    // The second name, labelled by its kind, with its own parts.
+    expect(find.text('Ehename'), findsOneWidget);
+    expect(find.text('Georg Ebbs'), findsOneWidget);
+    expect(find.text('Schorsch'), findsOneWidget);
+    expect(find.text('Ebbs'), findsOneWidget);
+    expect(find.text('Vorname'), findsNWidgets(2));
+    expect(find.text('Nachname'), findsNWidgets(2));
+    // Missing lines get no row.
+    expect(find.text('Nachnamenspräfix'), findsNothing);
+    expect(find.text('Namenssuffix'), findsNothing);
   });
 
   group('AddFactSheet (Fakt hinzufügen)', () {
@@ -666,6 +826,325 @@ void main() {
       expect(find.text('Aktualisiert am'), findsNothing);
       expect(find.text('Datensatz-ID (Server)'), findsNothing);
       expect(find.text('Quellenangabe (Server)'), findsNothing);
+    });
+
+    group('illness (family-health, #54)', () {
+      const catalog = {
+        'categories': [
+          {'id': 'cardiovascular', 'name': 'Herz und Kreislauf'},
+          {'id': 'cancer', 'name': 'Krebs'},
+        ],
+        'illnesses': [
+          {'name': 'Brustkrebs', 'category': 'cancer', 'icd': 'C50'},
+          {'name': 'Darmkrebs', 'category': 'cancer', 'icd': 'C18'},
+          {'name': 'Herzinfarkt', 'category': 'cardiovascular', 'icd': 'I21'},
+        ],
+      };
+
+      Future<void> openSheet(WidgetTester tester, {List<String> modules = const ['_family-health_']}) async {
+        when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => personJson('I1'));
+        when(() => client.tags('Famtree', type: 'INDI')).thenAnswer(
+          (_) async => {
+            'data': [
+              {'tag': 'OCCU', 'label': 'Beruf'},
+            ],
+          },
+        );
+        when(() => client.info('Famtree')).thenAnswer(
+          (_) async => {
+            'trees': [
+              {'name': 'Famtree', 'availableModules': modules},
+            ],
+          },
+        );
+        when(() => client.familyHealthCatalog('Famtree')).thenAnswer((_) async => catalog);
+        when(
+          () => client.familyHealthPersonIllnesses('Famtree', 'I1'),
+        ).thenAnswer((_) async => {'illnesses': <dynamic>[], 'canEdit': true});
+        await pumpScreen(tester);
+        await tester.tap(find.textContaining('Mehr anzeigen'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Fakt hinzufügen'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Fakt hinzufügen'));
+        await tester.pumpAndSettle();
+      }
+
+      // The sheet is a lazy list: scroll to the button before tapping it.
+      Future<void> scrollTo(WidgetTester tester, Finder finder) => tester.scrollUntilVisible(
+        finder,
+        100,
+        scrollable: find.descendant(of: find.byType(DraggableScrollableSheet), matching: find.byType(Scrollable)).first,
+      );
+
+      Future<void> save(WidgetTester tester) async {
+        final button = find.widgetWithText(FilledButton, 'Speichern');
+        await scrollTo(tester, button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('a name from the catalog is suggested and sent with the year, without a category', (tester) async {
+        when(
+          () => client.postFamilyHealthIllness('Famtree', 'I1', illness: 'Darmkrebs', date: '1980'),
+        ).thenAnswer((_) async => {'ok': true});
+        await openSheet(tester);
+
+        await tester.tap(find.byKey(const Key('illnessChip')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('vertraulich'), findsOneWidget);
+        // Nothing typed: nothing to save.
+        expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Speichern')).onPressed, isNull);
+
+        await tester.enterText(find.byKey(const Key('illnessName')), 'krebs');
+        await tester.pump();
+        expect(find.text('Brustkrebs'), findsOneWidget);
+        await tester.tap(find.text('Darmkrebs'));
+        await tester.pump();
+        // Known: its category shows, no choice to make.
+        expect(find.text('Krebs'), findsOneWidget);
+        expect(find.byKey(const Key('illnessCategory')), findsNothing);
+
+        await tester.enterText(find.byKey(const Key('illnessYear')), '1980');
+        await save(tester);
+
+        verify(() => client.postFamilyHealthIllness('Famtree', 'I1', illness: 'Darmkrebs', date: '1980')).called(1);
+        expect(find.text('Fakt gespeichert.'), findsOneWidget);
+      });
+
+      testWidgets('a new name asks for its category and sends it', (tester) async {
+        when(
+          () => client.postFamilyHealthIllness('Famtree', 'I1', illness: 'Mukoviszidose', category: 'cardiovascular'),
+        ).thenAnswer((_) async => {'ok': true});
+        await openSheet(tester);
+        await tester.tap(find.byKey(const Key('illnessChip')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byKey(const Key('illnessName')), 'Mukoviszidose');
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('illnessCategory')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Herz und Kreislauf').last);
+        await tester.pumpAndSettle();
+        await save(tester);
+
+        verify(
+          () => client.postFamilyHealthIllness('Famtree', 'I1', illness: 'Mukoviszidose', category: 'cardiovascular'),
+        ).called(1);
+      });
+
+      testWidgets('the module rejecting it and a wrong year show, a wrong year is not sent', (tester) async {
+        when(
+          () => client.postFamilyHealthIllness('Famtree', 'I1', illness: 'Herzinfarkt'),
+        ).thenAnswer((_) async => {'ok': false, 'error': 'Sie dürfen diese Person nicht ändern.'});
+        await openSheet(tester);
+        await tester.tap(find.byKey(const Key('illnessChip')));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const Key('illnessName')), 'Herzinfarkt');
+
+        await tester.enterText(find.byKey(const Key('illnessYear')), '80er');
+        await save(tester);
+        await scrollTo(tester, find.text('Bitte ein Jahr wie 1980 eingeben.'));
+        verifyNever(() => client.postFamilyHealthIllness(any(), any(), illness: any(named: 'illness'), date: any(named: 'date')));
+
+        await tester.enterText(find.byKey(const Key('illnessYear')), '');
+        await save(tester);
+        await scrollTo(tester, find.textContaining('Sie dürfen diese Person nicht ändern.'));
+      });
+
+      testWidgets('no illness chip without the module', (tester) async {
+        await openSheet(tester, modules: []);
+        expect(find.byKey(const Key('illnessChip')), findsNothing);
+        expect(find.text('Beruf'), findsOneWidget);
+      });
+    });
+  });
+  testWidgets('shows how the person is related to the account under the age', (tester) async {
+    when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => {...personJson('I1'), 'relationship': 'Großmutter'});
+
+    await pumpScreen(tester);
+
+    expect(find.text('Großmutter'), findsOneWidget);
+    final age = tester.getTopLeft(find.text('* 1980'));
+    final relationship = tester.getTopLeft(find.byKey(const Key('personRelationship')));
+    expect(relationship.dy, greaterThan(age.dy));
+  });
+
+  testWidgets('no relationship line for the account itself or someone unrelated', (tester) async {
+    when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => {...personJson('I1'), 'relationship': ''});
+
+    await pumpScreen(tester);
+
+    expect(find.byKey(const Key('personRelationship')), findsNothing);
+  });
+
+  group('illnesses (#54)', () {
+    Map<String, dynamic> illnesses({bool canEdit = true}) => {
+      'illnesses': [
+        {
+          'id': 'f1',
+          'illness': 'Asthma',
+          'category': 'other',
+          'icd': 'J45',
+          'date': 'ABT 1990',
+          'dateText': 'etwa 1990',
+          'isPending': false,
+        },
+        {'id': 'f2', 'illness': 'Migräne', 'category': 'other', 'icd': '', 'date': '', 'dateText': '', 'isPending': true},
+      ],
+      'canEdit': canEdit,
+    };
+
+    Future<void> pumpWithIllnesses(WidgetTester tester, {List<String> modules = const ['_family-health_'], bool canEdit = true}) async {
+      when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => personJson('I1'));
+      when(() => client.info('Famtree')).thenAnswer(
+        (_) async => {
+          'trees': [
+            {'name': 'Famtree', 'availableModules': modules},
+          ],
+        },
+      );
+      when(() => client.familyHealthPersonIllnesses('Famtree', 'I1')).thenAnswer((_) async => illnesses(canEdit: canEdit));
+      await pumpScreen(tester);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('lists the illnesses the module hands out, with date and pending state', (tester) async {
+      await pumpWithIllnesses(tester);
+
+      await tester.ensureVisible(find.byKey(const Key('personIllnesses')));
+      expect(find.text('Erkrankungen'), findsOneWidget);
+      expect(find.text('Asthma'), findsOneWidget);
+      expect(find.text('etwa 1990'), findsOneWidget);
+      expect(find.text('Migräne'), findsOneWidget);
+      expect(find.text('Wartet auf Freigabe'), findsOneWidget);
+    });
+
+    testWidgets('shows the category of a catalog name in brackets, without letting it change', (tester) async {
+      when(() => client.familyHealthCatalog('Famtree')).thenAnswer(
+        (_) async => {
+          'categories': [
+            {'id': 'lung', 'name': 'Lunge'},
+          ],
+          'illnesses': [
+            {'name': 'asthma', 'category': 'lung', 'icd': 'J45'},
+          ],
+        },
+      );
+      await pumpWithIllnesses(tester);
+
+      await tester.ensureVisible(find.byKey(const Key('personIllnesses')));
+      expect(find.text('Asthma (Lunge)'), findsOneWidget);
+      // not in the catalog: the name alone
+      expect(find.text('Migräne'), findsOneWidget);
+    });
+
+    testWidgets('a relative who does not take part shows as locked', (tester) async {
+      when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async => personJson('I1'));
+      when(() => client.info('Famtree')).thenAnswer(
+        (_) async => {
+          'trees': [
+            {'name': 'Famtree', 'availableModules': ['_family-health_']},
+          ],
+        },
+      );
+      when(
+        () => client.familyHealthPersonIllnesses('Famtree', 'I1'),
+      ).thenAnswer((_) async => {'illnesses': <dynamic>[], 'canEdit': false, 'isOptedOut': true});
+      await pumpScreen(tester);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('personIllnessesOptedOut')));
+      expect(find.text('Nimmt an der Familiengesundheit nicht teil – Erkrankungen gesperrt.'), findsOneWidget);
+    });
+
+    testWidgets('nothing without the module - and the module is not asked', (tester) async {
+      await pumpWithIllnesses(tester, modules: []);
+
+      expect(find.byKey(const Key('personIllnesses')), findsNothing);
+      verifyNever(() => client.familyHealthPersonIllnesses(any(), any()));
+    });
+
+    testWidgets('without edit rights a tap opens nothing', (tester) async {
+      await pumpWithIllnesses(tester, canEdit: false);
+
+      await tester.ensureVisible(find.text('Asthma'));
+      await tester.tap(find.text('Asthma'));
+      await tester.pumpAndSettle();
+      expect(find.text('Erkrankung ändern'), findsNothing);
+    });
+
+    testWidgets('changing the name keeps a date like ABT 1990 while the year stays', (tester) async {
+      await pumpWithIllnesses(tester);
+      when(
+        () => client.postFamilyHealthIllnessUpdate('Famtree', 'I1', id: 'f1', illness: 'Asthma bronchiale', date: 'ABT 1990'),
+      ).thenAnswer((_) async => {'ok': true});
+
+      await tester.ensureVisible(find.text('Asthma'));
+      await tester.tap(find.text('Asthma'));
+      await tester.pumpAndSettle();
+      expect(find.text('Erkrankung ändern'), findsOneWidget);
+      expect(tester.widget<TextField>(find.byKey(const Key('illnessEditYear'))).controller!.text, '1990');
+
+      await tester.enterText(find.byKey(const Key('illnessEditName')), 'Asthma bronchiale');
+      await tester.tap(find.byKey(const Key('illnessEditSave')));
+      await tester.pumpAndSettle();
+
+      verify(
+        () => client.postFamilyHealthIllnessUpdate('Famtree', 'I1', id: 'f1', illness: 'Asthma bronchiale', date: 'ABT 1990'),
+      ).called(1);
+      // loaded again after the change
+      verify(() => client.familyHealthPersonIllnesses('Famtree', 'I1')).called(2);
+      expect(find.text('Fakt gespeichert.'), findsOneWidget);
+    });
+
+    testWidgets('a new year replaces the date', (tester) async {
+      await pumpWithIllnesses(tester);
+      when(
+        () => client.postFamilyHealthIllnessUpdate('Famtree', 'I1', id: 'f1', illness: 'Asthma', date: '1992'),
+      ).thenAnswer((_) async => {'ok': true});
+
+      await tester.ensureVisible(find.text('Asthma'));
+      await tester.tap(find.text('Asthma'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('illnessEditYear')), '1992');
+      await tester.tap(find.byKey(const Key('illnessEditSave')));
+      await tester.pumpAndSettle();
+
+      verify(() => client.postFamilyHealthIllnessUpdate('Famtree', 'I1', id: 'f1', illness: 'Asthma', date: '1992')).called(1);
+    });
+
+    testWidgets('deleting asks first', (tester) async {
+      await pumpWithIllnesses(tester);
+      when(() => client.postFamilyHealthIllnessDelete('Famtree', 'I1', id: 'f1')).thenAnswer((_) async => {'ok': true});
+
+      await tester.ensureVisible(find.text('Asthma'));
+      await tester.tap(find.text('Asthma'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('illnessEditDelete')));
+      await tester.pumpAndSettle();
+      expect(find.text('„Asthma“ löschen?'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('illnessDeleteConfirm')));
+      await tester.pumpAndSettle();
+
+      verify(() => client.postFamilyHealthIllnessDelete('Famtree', 'I1', id: 'f1')).called(1);
+      expect(find.text('Erkrankung gelöscht.'), findsOneWidget);
+    });
+
+    testWidgets('a rejection shows in the sheet', (tester) async {
+      await pumpWithIllnesses(tester);
+      when(
+        () => client.postFamilyHealthIllnessUpdate('Famtree', 'I1', id: 'f1', illness: 'Asthma', date: 'ABT 1990'),
+      ).thenAnswer((_) async => {'ok': false, 'error': 'Diese Erkrankung gibt es nicht mehr.'});
+
+      await tester.ensureVisible(find.text('Asthma'));
+      await tester.tap(find.text('Asthma'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('illnessEditSave')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Diese Erkrankung gibt es nicht mehr.'), findsOneWidget);
     });
   });
 }

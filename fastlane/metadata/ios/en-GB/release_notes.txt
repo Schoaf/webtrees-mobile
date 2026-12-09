@@ -1,5 +1,2 @@
-- Colour the family tree by family – with a legend to highlight single families
-- Group similar spellings of a surname (setting in your profile)
-- Full screen for the family tree, automatically in landscape
-- The date field now speaks your language
-- Revised Dutch translation
+- Easy sign-in with fingerprint or Face ID
+- Supports your system's password manager

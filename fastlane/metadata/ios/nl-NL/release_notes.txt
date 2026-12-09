@@ -1,5 +1,2 @@
-- Kleur de stamboom per familie – met een legenda om afzonderlijke families te laten opvallen
-- Vergelijkbare spellingen van een achternaam samenvoegen (instelling in je profiel)
-- Volledig scherm voor de stamboom, automatisch in liggende stand
-- Het datumveld spreekt nu jouw taal
-- Herziene Nederlandse vertaling
+- Eenvoudig inloggen met vingerafdruk of Face ID
+- Ondersteunt de wachtwoordbeheerder van je systeem

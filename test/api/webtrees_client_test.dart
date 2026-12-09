@@ -173,6 +173,57 @@ void main() {
     });
   });
 
+  group('several cookies', () {
+    // Regression coverage for a real bug report: a hoster's own cookie (load
+    // balancer, bot protection) replaced the webtrees session cookie, so the
+    // login went through but the next request was signed out again.
+    _CannedResponse withCookies(List<String> cookies) => _CannedResponse(
+      200,
+      '{"csrf":"tok-1"}',
+      headers: {
+        'content-type': ['application/json'],
+        'set-cookie': cookies,
+      },
+    );
+
+    test('keeps every cookie and sends all of them back', () async {
+      adapter.enqueue(withCookies(['webtrees2=abc123; path=//; HttpOnly', 'SERVERID=web3; path=/']));
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+
+      await client.info('Famtree');
+      await client.individual('Famtree', 'I1');
+
+      expect(adapter.requests[1].headers['Cookie'], 'webtrees2=abc123; SERVERID=web3');
+    });
+
+    test('a later cookie of another name keeps the session', () async {
+      adapter.enqueue(withCookies(['webtrees2=abc123; path=//']));
+      adapter.enqueue(withCookies(['__cf_bm=xyz; path=/']));
+
+      await client.info('Famtree');
+      await client.info('Famtree');
+
+      expect(client.sessionCookie, 'webtrees2=abc123; __cf_bm=xyz');
+    });
+
+    test('a new value replaces the old one, a deleted cookie goes', () async {
+      adapter.enqueue(withCookies(['webtrees2=abc123; path=//', 'SERVERID=web3']));
+      adapter.enqueue(withCookies(['webtrees2=new456; path=//', 'SERVERID=deleted; Max-Age=0']));
+
+      await client.info('Famtree');
+      await client.info('Famtree');
+
+      expect(client.sessionCookie, 'webtrees2=new456');
+    });
+
+    test('restoreSession takes several cookies', () {
+      client.restoreSession(cookie: 'webtrees2=abc123; SERVERID=web3');
+
+      expect(client.sessionCookie, 'webtrees2=abc123; SERVERID=web3');
+      expect(client.imageHeaders, {'Cookie': 'webtrees2=abc123; SERVERID=web3'});
+    });
+  });
+
   group('login()', () {
     test('posts credentials to /login, form-encoded, and returns true on a 302', () async {
       adapter.enqueue(_CannedResponse(200, '{"csrf":"tok-1","baseUrl":"https://real.example.com/"}'));
@@ -275,12 +326,70 @@ void main() {
 
   group('pretty URLs', () {
     test('a redirected Info switches to the pretty form and asks again', () async {
-      adapter.enqueue(_CannedResponse(308, '', headers: {'location': ['https://elsewhere/'], 'content-type': ['text/html']}));
+      adapter.enqueue(
+        _CannedResponse(308, '', headers: {'location': ['https://elsewhere/module/_api4webtrees_/Info'], 'content-type': ['text/html']}),
+      );
       adapter.enqueue(_CannedResponse(200, '{"csrf":"t","rewriteUrls":true}'));
       await client.info(null);
       expect(client.usePrettyUrls, isTrue);
       expect(adapter.requests.last.uri.path, endsWith('/module/_api4webtrees_/Info'));
       expect(adapter.requests.last.uri.queryParameters.containsKey('route'), isFalse);
+    });
+
+    test('a 404 in the pretty form goes back to index.php', () async {
+      final html = {'content-type': ['text/html; charset=iso-8859-1']};
+      client.usePrettyUrls = true;
+      adapter.enqueue(_CannedResponse(404, 'Not Found', headers: html));
+      adapter.enqueue(_CannedResponse(200, '{"csrf":"t","rewriteUrls":false}'));
+      await client.info('Famtree');
+      expect(client.usePrettyUrls, isFalse);
+      expect(adapter.requests.last.uri.queryParameters['route'], '/module/_api4webtrees_/Info/Famtree');
+    });
+
+    test('a tree the visitor cannot see (302 to the home page) asks Info without the tree', () async {
+      adapter.enqueue(
+        _CannedResponse(302, '', headers: {'location': ['https://tree.example.com/index.php?route=/'], 'content-type': ['text/html']}),
+      );
+      adapter.enqueue(_CannedResponse(200, '{"csrf":"t","rewriteUrls":false,"user":{"loggedIn":false}}'));
+      final info = await client.info('Famtree');
+      expect(client.usePrettyUrls, isFalse);
+      expect(info['user'], {'loggedIn': false});
+      expect(adapter.requests.last.uri.queryParameters['route'], '/module/_api4webtrees_/Info');
+    });
+
+    test('other redirects do not switch to pretty URLs', () async {
+      adapter.enqueue(
+        _CannedResponse(301, '', headers: {'location': ['https://www.tree.example.com/index.php?route=/module/_api4webtrees_/Info']}),
+      );
+      await expectLater(client.info(null), throwsA(isA<UnexpectedResponseException>()));
+      expect(client.usePrettyUrls, isFalse);
+    });
+  });
+
+  group('device token', () {
+    test('issues a token for this device', () async {
+      adapter.enqueue(_CannedResponse(200, '{"ok":true,"deviceToken":"t1"}'));
+      final result = await client.issueDeviceToken('webtrees-mobile (Android)');
+      expect(result['deviceToken'], 't1');
+      expect(adapter.requests.single.uri.queryParameters['route'], '/module/_api4webtrees_/Device');
+      expect(adapter.requests.single.data, {'deviceName': 'webtrees-mobile (Android)'});
+    });
+
+    test('signing in with a token takes the CSRF token of the new session', () async {
+      adapter.enqueue(_CannedResponse(200, '{"ok":true,"deviceToken":"t2","csrf":"new"}'));
+      adapter.enqueue(_CannedResponse(200, '{}'));
+      final result = await client.signInWithDeviceToken('t1');
+      expect(result['deviceToken'], 't2');
+      expect(adapter.requests.first.data, {'deviceToken': 't1'});
+      await client.individual('Famtree', 'I1');
+      expect(adapter.requests.last.headers['X-CSRF-TOKEN'], 'new');
+    });
+
+    test('disconnects the device', () async {
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+      await client.deleteDeviceToken('t1');
+      expect(adapter.requests.single.uri.queryParameters['route'], '/module/_api4webtrees_/DeviceDelete');
+      expect(adapter.requests.single.data, {'deviceToken': 't1'});
     });
   });
 
@@ -419,6 +528,16 @@ void main() {
       adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
       await client.postFact('Famtree', 'I1', factId: 'F1', tag: 'BIRT');
       expect(adapter.requests.single.data, containsPair('factId', 'F1'));
+    });
+
+    test('a name sends only the changed parts, none at all when nothing changed (#28)', () async {
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+      await client.postFact('Famtree', 'I1', factId: 'n1', tag: 'NAME', value: 'Hans /Beispiel/', nameParts: {'surname': 'Beispiel'});
+      await client.postFact('Famtree', 'I1', factId: 'n1', tag: 'NAME', value: 'Hans /Beispiel/', nameParts: {});
+
+      expect(adapter.requests[0].data, containsPair('nameParts', {'surname': 'Beispiel'}));
+      expect(adapter.requests[1].data.containsKey('nameParts'), isFalse);
     });
   });
 
@@ -771,5 +890,160 @@ void main() {
       final ok = await client.shareRequestDelete('Famtree', 999);
       expect(ok, isFalse);
     });
+  });
+
+  group('family-health endpoints (#54)', () {
+    test('familyHistory() asks the module, for another individual only when given', () async {
+      adapter.enqueue(_CannedResponse(200, '{"xref":"I3","illnesses":[]}'));
+      adapter.enqueue(_CannedResponse(200, '{"xref":"I6","illnesses":[]}'));
+
+      final own = await client.familyHistory('Famtree');
+      final child = await client.familyHistory('Famtree', xref: 'I6');
+
+      expect(adapter.requests[0].uri.queryParameters['route'], '/module/_family-health_/FamilyHistory/Famtree');
+      expect(adapter.requests[0].uri.queryParameters.containsKey('xref'), isFalse);
+      expect(adapter.requests[1].uri.queryParameters['xref'], 'I6');
+      expect(own['xref'], 'I3');
+      expect(child['xref'], 'I6');
+    });
+
+    test('familyHealthIllnesses() and familyHealthCatalog() read their routes', () async {
+      adapter.enqueue(_CannedResponse(200, '{"illnesses":[{"xref":"I2","category":"cancer"}]}'));
+      adapter.enqueue(_CannedResponse(200, '{"categories":[{"id":"cancer","name":"Krebs"}]}'));
+
+      final illnesses = await client.familyHealthIllnesses('Famtree');
+      final catalog = await client.familyHealthCatalog('Famtree');
+
+      expect(adapter.requests[0].uri.queryParameters['route'], '/module/_family-health_/Illnesses/Famtree');
+      expect(adapter.requests[1].uri.queryParameters['route'], '/module/_family-health_/Catalog/Famtree');
+      expect((illnesses['illnesses'] as List).single['xref'], 'I2');
+      expect((catalog['categories'] as List).single['name'], 'Krebs');
+    });
+
+    test('the illnesses of one person: read, change, delete', () async {
+      adapter.enqueue(_CannedResponse(200, '{"illnesses":[{"id":"f1","illness":"Asthma"}],"canEdit":true}'));
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+
+      final read = await client.familyHealthPersonIllnesses('Famtree', 'I2');
+      await client.postFamilyHealthIllnessUpdate('Famtree', 'I2', id: 'f1', illness: 'Asthma', date: '1990');
+      await client.postFamilyHealthIllnessDelete('Famtree', 'I2', id: 'f1');
+
+      expect(adapter.requests[0].uri.queryParameters['route'], '/module/_family-health_/PersonIllnesses/Famtree');
+      expect(adapter.requests[0].uri.queryParameters['xref'], 'I2');
+      expect(read['canEdit'], isTrue);
+      expect(adapter.requests[1].uri.queryParameters['route'], '/module/_family-health_/IllnessUpdate/Famtree');
+      expect(adapter.requests[1].data, {'xref': 'I2', 'id': 'f1', 'illness': 'Asthma', 'date': '1990'});
+      expect(adapter.requests[2].uri.queryParameters['route'], '/module/_family-health_/IllnessDelete/Famtree');
+      expect(adapter.requests[2].data, {'xref': 'I2', 'id': 'f1'});
+    });
+
+    test('participation: read and set', () async {
+      adapter.enqueue(_CannedResponse(200, '{"subjects":[{"xref":"I3","isOptedOut":false}],"canManage":false}'));
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+
+      final read = await client.familyHealthParticipation('Famtree');
+      await client.postFamilyHealthParticipation('Famtree', 'I3', isOptedOut: true);
+
+      expect(adapter.requests[0].uri.queryParameters['route'], '/module/_family-health_/Participation/Famtree');
+      expect((read['subjects'] as List).single['xref'], 'I3');
+      expect(adapter.requests[1].method, 'POST');
+      expect(adapter.requests[1].data, {'xref': 'I3', 'isOptedOut': true});
+    });
+
+    test('postFamilyHealthIllness() posts JSON, leaving out what is not given', () async {
+      adapter.enqueue(_CannedResponse(200, '{"ok":true}'));
+      adapter.enqueue(_CannedResponse(400, '{"ok":false,"error":"Nicht erlaubt"}'));
+
+      final saved = await client.postFamilyHealthIllness('Famtree', 'I2', illness: 'Asthma', date: '1990', category: 'other');
+      final rejected = await client.postFamilyHealthIllness('Famtree', 'I2', illness: 'Asthma');
+
+      expect(adapter.requests[0].method, 'POST');
+      expect(adapter.requests[0].uri.queryParameters['route'], '/module/_family-health_/Illness/Famtree');
+      expect(adapter.requests[0].contentType, startsWith('application/json'));
+      expect(adapter.requests[0].data, {'xref': 'I2', 'illness': 'Asthma', 'date': '1990', 'category': 'other'});
+      expect(adapter.requests[1].data, {'xref': 'I2', 'illness': 'Asthma'});
+      expect(saved['ok'], isTrue);
+      expect(rejected, {'ok': false, 'error': 'Nicht erlaubt'});
+    });
+  });
+
+  group('pedigree() and descendants()', () {
+    test('send the individual and the number of generations', () async {
+      adapter.enqueue(_CannedResponse(200, '{"ancestors":[]}'));
+      adapter.enqueue(_CannedResponse(200, '{"xref":"I1"}'));
+
+      await client.pedigree('Famtree', 'I1', 4);
+      await client.descendants('Famtree', 'I1', 3);
+
+      expect(adapter.requests[0].uri.queryParameters['route'], '/module/_api4webtrees_/Pedigree/Famtree');
+      expect(adapter.requests[0].uri.queryParameters['generations'], '4');
+      expect(adapter.requests[1].uri.queryParameters['route'], '/module/_api4webtrees_/Descendants/Famtree');
+      expect(adapter.requests[1].uri.queryParameters['xref'], 'I1');
+      expect(adapter.requests[1].uri.queryParameters['generations'], '3');
+    });
+  });
+
+  group('canOpenLinksInApp()', () {
+    _CannedResponse page(String body) => _CannedResponse(200, body, headers: {'content-type': ['text/html']});
+
+    test('true when the App page has the set-up for this app', () async {
+      adapter.enqueue(page('<form><input name="all" value="always"></form>'));
+
+      expect(await client.canOpenLinksInApp('Famtree'), isTrue);
+      final request = adapter.requests.single;
+      expect(request.uri.queryParameters['route'], '/module/_api4webtrees_/App/Famtree');
+      expect(request.uri.queryParameters['open-in'], isNotEmpty);
+      expect(request.headers['User-Agent'], startsWith('webtrees-mobile ('));
+    });
+
+    test('false on an older module without it', () async {
+      adapter.enqueue(page('<p>webtrees app</p>'));
+
+      expect(await client.canOpenLinksInApp('Famtree'), isFalse);
+    });
+  });
+
+  group('isWebtrees()', () {
+    _CannedResponse text(int status, String body) => _CannedResponse(status, body, headers: {'content-type': ['text/plain']});
+
+    test('OK from /ping is webtrees', () async {
+      adapter.enqueue(text(200, 'OK'));
+
+      expect(await client.isWebtrees(), isTrue);
+      expect(adapter.requests.single.uri.queryParameters['route'], '/ping');
+    });
+
+    test('a redirect switches to pretty URLs and asks again', () async {
+      adapter.enqueue(_CannedResponse(302, '', headers: {'location': ['https://tree.example.com/ping']}));
+      adapter.enqueue(text(200, 'WARNING'));
+
+      expect(await client.isWebtrees(), isTrue);
+      expect(client.usePrettyUrls, isTrue);
+      expect(adapter.requests, hasLength(2));
+    });
+
+    test('a wrong pretty guess goes back to index.php', () async {
+      client.usePrettyUrls = true;
+      adapter.enqueue(text(404, 'Not Found'));
+      adapter.enqueue(text(200, 'OK'));
+
+      expect(await client.isWebtrees(), isTrue);
+      expect(client.usePrettyUrls, isFalse);
+      expect(adapter.requests.last.uri.queryParameters['route'], '/ping');
+    });
+
+    test('ERROR comes as 503 and is still webtrees, anything else is not', () async {
+      adapter.enqueue(text(503, 'ERROR'));
+      adapter.enqueue(text(200, '<html>some other site</html>'));
+
+      expect(await client.isWebtrees(), isTrue);
+      expect(await client.isWebtrees(), isFalse);
+    });
+  });
+
+  test('UnexpectedResponseException names the HTTP status', () {
+    expect(const UnexpectedResponseException(404).toString(), contains('HTTP 404'));
+    expect(const UnexpectedResponseException(null).toString(), contains('HTTP ?'));
   });
 }

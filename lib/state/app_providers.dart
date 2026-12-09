@@ -12,6 +12,7 @@ import '../repositories/quick_note_store.dart';
 import '../services/biometric_auth_service.dart';
 import 'language.dart';
 import '../utils/webtrees_url.dart';
+import '../services/diagnostic_log.dart';
 
 const _secureStorage = FlutterSecureStorage();
 
@@ -55,7 +56,8 @@ Future<void> clearSecureStorageAfterReinstall() async {
     if (prefs.getBool(_kInstalledMarkerKey) == true) return;
     await _secureStorage.deleteAll().timeout(const Duration(seconds: 3));
     await prefs.setBool(_kInstalledMarkerKey, true);
-  } on Exception {
+  } on Exception catch (error, stackTrace) {
+    DiagnosticLog.instance.error('app_providers', error, stackTrace);
     // Storage unavailable - nothing to clear, try again next launch.
   }
 }
@@ -69,7 +71,8 @@ Future<({String serverUrl, String treeName})> loadActiveConnection() async {
     final serverUrl = await _secureStorage.read(key: _kServerUrlStorageKey).timeout(const Duration(seconds: 3));
     final treeName = await _secureStorage.read(key: _kTreeNameStorageKey).timeout(const Duration(seconds: 3));
     return (serverUrl: serverUrl ?? '', treeName: treeName ?? '');
-  } on Exception {
+  } on Exception catch (error, stackTrace) {
+    DiagnosticLog.instance.error('app_providers', error, stackTrace);
     return (serverUrl: '', treeName: ''); // secure storage unavailable
   }
 }
@@ -182,6 +185,7 @@ bool isApiTooOld(Map<String, dynamic> info) => (info['api'] as int? ?? 0) < minA
 /// webtrees module names, as in api4webtrees' Info `availableModules`.
 const privacyPolicyModule = 'privacy-policy';
 const contributionRequestModule = '_webtrees-contribution-request_';
+const familyHealthModule = '_family-health_';
 
 /// The modules the current user can use in the active tree (Info
 /// `trees[].availableModules`, api4webtrees API level 27) - so links and
@@ -198,7 +202,8 @@ final availableModulesProvider = FutureProvider<Set<String>?>((ref) async {
     final trees = (info['trees'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final modules = trees.where((t) => t['name'] == tree).firstOrNull?['availableModules'];
     return modules is List ? modules.whereType<String>().toSet() : null;
-  } catch (_) {
+  } catch (error, stackTrace) {
+    DiagnosticLog.instance.error('app_providers', error, stackTrace);
     return null; // offline etc. - unknown, not "missing" (and no retry loop)
   }
 });
@@ -211,7 +216,8 @@ final apiLevelProvider = FutureProvider<int?>((ref) async {
   if (tree.isEmpty) return null;
   try {
     return (await client.info(tree))['api'] as int?;
-  } catch (_) {
+  } catch (error, stackTrace) {
+    DiagnosticLog.instance.error('app_providers', error, stackTrace);
     return null;
   }
 });
@@ -222,6 +228,13 @@ const photoMarkingApiLevel = 40;
 
 /// Turning a photo on the server (api4webtrees MediaRotate).
 const photoRotateApiLevel = 41;
+
+/// Writing the parts of a name (GIVN, SURN ...) on their own (api4webtrees 1.29.0, issue #28).
+const namePartsApiLevel = 46;
+
+/// Device tokens: stay signed in after the server dropped the session
+/// (api4webtrees 1.30.0).
+const deviceTokenApiLevel = 47;
 
 /// Whether the server has at least API [level] - unknown counts as no, as
 /// these are new routes the server would not answer.
@@ -385,6 +398,11 @@ AuthError _authErrorFromDioException(DioException e) => switch (e.type) {
 };
 
 const _kAccountLanguageAdoptedKey = 'account_language_adopted';
+const _kDeviceTokenKey = 'wt_device_token';
+
+/// How this device shows on the server's list of connected devices
+/// (api4webtrees page "App", up to 32 characters).
+String get _deviceName => 'webtrees-mobile (${Platform.isIOS ? 'iOS' : 'Android'})';
 
 class AuthController extends Notifier<AuthState> {
   @override
@@ -398,12 +416,14 @@ class AuthController extends Notifier<AuthState> {
       // Establishes session cookie + CSRF token.
       await client.info(tree.isEmpty ? null : tree);
       final ok = await client.login(username: username, password: password);
+      DiagnosticLog.instance.info('Login: accepted=$ok, pretty URLs=${client.usePrettyUrls}');
       if (!ok) {
         return AuthError.invalidCredentials;
       }
 
       final info = await client.info(tree.isEmpty ? null : tree);
       final user = info['user'] as Map<String, dynamic>;
+      DiagnosticLog.instance.info('Login: signed in afterwards=${user['loggedIn']}');
       if (user['loggedIn'] != true) {
         // With pretty URLs webtrees answers a wrong password with a redirect
         // too, so only Info can tell - and then a wrong password is by far
@@ -423,6 +443,7 @@ class AuthController extends Notifier<AuthState> {
 
       await _saveSession(client);
       await _adoptAccountLanguage(user);
+      await _rememberDevice(client, info);
       state = AuthState(
         loggedIn: true,
         userName: user['userName'] as String?,
@@ -430,9 +451,11 @@ class AuthController extends Notifier<AuthState> {
         isAdmin: user['isAdmin'] as bool? ?? false,
       );
       return null;
-    } on DioException catch (e) {
+    } on DioException catch (e, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', e, stackTrace);
       return _authErrorFromDioException(e);
-    } catch (_) {
+    } catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
       // Also TypeErrors - e.g. an HTML error page where JSON was expected.
       return AuthError.loginFailedGeneric;
     }
@@ -457,6 +480,7 @@ class AuthController extends Notifier<AuthState> {
 
       await _saveSession(client);
       await _adoptAccountLanguage(user);
+      await _rememberDevice(client, info);
       state = AuthState(
         loggedIn: true,
         userName: user['userName'] as String?,
@@ -464,9 +488,11 @@ class AuthController extends Notifier<AuthState> {
         isAdmin: user['isAdmin'] as bool? ?? false,
       );
       return null;
-    } on DioException catch (e) {
+    } on DioException catch (e, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', e, stackTrace);
       return _authErrorFromDioException(e);
-    } on Exception {
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
       return AuthError.loginFailedGeneric;
     }
   }
@@ -505,7 +531,8 @@ class AuthController extends Notifier<AuthState> {
         'rate-limited' => RegisterError.rateLimited,
         _ => RegisterError.registerFailedGeneric,
       };
-    } on DioException catch (e) {
+    } on DioException catch (e, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', e, stackTrace);
       return switch (e.type) {
         DioExceptionType.connectionTimeout ||
         DioExceptionType.sendTimeout ||
@@ -515,7 +542,8 @@ class AuthController extends Notifier<AuthState> {
         DioExceptionType.badCertificate => RegisterError.insecureConnection,
         _ => RegisterError.registerFailedGeneric,
       };
-    } on Exception {
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
       return RegisterError.registerFailedGeneric;
     }
   }
@@ -531,7 +559,8 @@ class AuthController extends Notifier<AuthState> {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(_kAccountLanguageAdoptedKey) ?? false) return;
       await prefs.setBool(_kAccountLanguageAdoptedKey, true);
-    } on Exception {
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
       return; // Storage unavailable - better no language than one each sign-in.
     }
     // The device's own language stays "like the device", not a fixed pick.
@@ -548,9 +577,91 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<void> logout() async {
+    await forgetDevice();
     ref.read(webtreesClientProvider).clearSession();
     await _secureStorage.delete(key: 'wt_session_cookie');
     state = const AuthState();
+  }
+
+  /// With the biometric lock on, the device gets a token from the server
+  /// (api4webtrees [deviceTokenApiLevel]) to sign in again once the
+  /// server has dropped the session - the lock screen still guards it.
+  /// Never fails a sign-in: without a token the login screen comes back.
+  Future<void> _rememberDevice(WebtreesClient client, Map<String, dynamic> info) async {
+    try {
+      if ((info['api'] as int? ?? 0) < deviceTokenApiLevel) return;
+      if (!await ref.read(biometricAuthProvider).isEnabled()) return;
+      if (await _secureStorage.read(key: _kDeviceTokenKey) != null) return;
+      final result = await client.issueDeviceToken(_deviceName);
+      final token = result['deviceToken'];
+      DiagnosticLog.instance.info('Device token: issued=${token is String}');
+      if (token is String) await _secureStorage.write(key: _kDeviceTokenKey, value: token);
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
+    }
+  }
+
+  /// For switching the biometric lock on while signed in.
+  Future<void> rememberDevice() async {
+    final client = ref.read(webtreesClientProvider);
+    try {
+      await _rememberDevice(client, await client.info(ref.read(treeNameProvider)));
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
+    }
+  }
+
+  /// Disconnects this device on the server and drops its token - on
+  /// signing out and on switching the biometric lock off.
+  Future<void> forgetDevice() async {
+    final token = await _readDeviceToken();
+    if (token == null) return;
+    await _secureStorage.delete(key: _kDeviceTokenKey);
+    try {
+      await ref.read(webtreesClientProvider).deleteDeviceToken(token);
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
+    }
+  }
+
+  Future<String?> _readDeviceToken() async {
+    try {
+      return await _secureStorage.read(key: _kDeviceTokenKey);
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
+      return null;
+    }
+  }
+
+  /// Signs in with the device token after the server dropped the session.
+  /// Every answer but `device-busy` (tried once more) that isn't a sign-in
+  /// means the token is gone: drop it, the login screen asks for the
+  /// password.
+  Future<bool> _signInWithDeviceToken(WebtreesClient client, String token, String tree) async {
+    var result = await client.signInWithDeviceToken(token);
+    if (result['error'] == 'device-busy') {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      result = await client.signInWithDeviceToken(token);
+    }
+    final next = result['deviceToken'];
+    DiagnosticLog.instance.info('Session restore: device token ok=${result['ok']} error=${result['error']}');
+    if (result['ok'] != true || next is! String) {
+      if (result['error'] != 'device-busy') await _secureStorage.delete(key: _kDeviceTokenKey);
+      return false;
+    }
+    await _secureStorage.write(key: _kDeviceTokenKey, value: next);
+
+    final info = await client.info(tree);
+    final user = info['user'] as Map<String, dynamic>;
+    if (user['loggedIn'] != true) return false;
+    await _saveSession(client);
+    state = AuthState(
+      loggedIn: true,
+      userName: user['userName'] as String?,
+      realName: user['realName'] as String?,
+      isAdmin: user['isAdmin'] as bool? ?? false,
+    );
+    return true;
   }
 
   /// Try to resume a session saved from a previous launch.
@@ -560,18 +671,22 @@ class AuthController extends Notifier<AuthState> {
       cookie = await _secureStorage
           .read(key: 'wt_session_cookie')
           .timeout(const Duration(seconds: 3));
-    } on Exception {
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
       return; // secure storage unavailable — fall back to the login screen
     }
-    if (cookie == null) return;
+    final deviceToken = await _readDeviceToken();
+    DiagnosticLog.instance.info('Session restore: saved session=${cookie != null}, device token=${deviceToken != null}');
+    if (cookie == null && deviceToken == null) return;
 
     final client = ref.read(webtreesClientProvider);
-    client.restoreSession(cookie: cookie);
+    if (cookie != null) client.restoreSession(cookie: cookie);
 
     final tree = ref.read(treeNameProvider);
     try {
       final info = await client.info(tree);
       final user = info['user'] as Map<String, dynamic>;
+      DiagnosticLog.instance.info('Session restore: still signed in=${user['loggedIn']}');
       if (user['loggedIn'] == true) {
         state = AuthState(
           loggedIn: true,
@@ -579,11 +694,16 @@ class AuthController extends Notifier<AuthState> {
           realName: user['realName'] as String?,
           isAdmin: user['isAdmin'] as bool? ?? false,
         );
-      } else {
+        return;
+      }
+      // Info just set up a guest session with a CSRF token for this POST.
+      if (deviceToken != null && await _signInWithDeviceToken(client, deviceToken, tree)) return;
+      if (cookie != null) {
         client.clearSession();
         await _secureStorage.delete(key: 'wt_session_cookie');
       }
-    } on Exception {
+    } on Exception catch (error, stackTrace) {
+      DiagnosticLog.instance.error('app_providers', error, stackTrace);
       // Server unreachable — leave state logged-out; user can retry.
     }
   }

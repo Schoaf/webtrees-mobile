@@ -24,12 +24,14 @@ import '../../widgets/gedcom_date_field.dart';
 import '../../widgets/load_error_view.dart';
 import '../../widgets/person_avatar.dart';
 import '../../widgets/person_card.dart';
+import '../../widgets/person_illnesses_card.dart';
 import '../../widgets/photo_description_sheet.dart';
 import '../../widgets/place_autocomplete_field.dart';
 import '../../widgets/tablet_bounded_body.dart';
 import '../../widgets/tree_icons.dart';
 import '../add_person/add_person_screen.dart';
 import 'media_viewer_screen.dart';
+import '../../services/diagnostic_log.dart';
 
 /// Facts always shown; everything else is collapsed under "Mehr anzeigen"
 /// so the record-metadata clutter (reference numbers, last-changed, ...)
@@ -93,39 +95,72 @@ String _factCopyText(Map<String, dynamic> fact) {
   return parts.isEmpty ? '—' : parts.join(' · ');
 }
 
-/// Synthesizes read-only "Vorname"/"Nachname" fact-shaped rows from a NAME
-/// fact's raw GEDCOM value, for [_FactsCard]'s expanded ("Mehr anzeigen")
-/// view — not real facts from the server, just split for display the same
-/// way the edit form splits them.
-List<Map<String, dynamic>> _givenSurnameRows(
-  Map<String, dynamic> nameFact,
-  AppLocalizations l10n,
-) {
-  final (given, surname) = splitGedcomName(nameFact['value'] as String? ?? '');
-  return [
-    {'tag': '_GIVN', 'label': l10n.givenName, 'value': given},
-    {'tag': '_SURN', 'label': l10n.surname, 'value': surname},
-  ];
-}
-
-/// Every name besides the one up top, for "Mehr anzeigen": a married name
-/// below a name (`2 _MARNM`, as webtrees writes it) and further NAME facts
-/// (married name, change of name ...), each labelled by its kind.
-List<Map<String, dynamic>> _otherNameRows(List<Map<String, dynamic>> facts) {
+/// Every name for "Mehr anzeigen", in the order webtrees keeps them (the first is the one shown up top and in
+/// charts): each further name as a row labelled by its kind, then the parts of each name - prefix, given names,
+/// call name, nickname, surname prefix, surname, suffix - as stored (`nameParts`, api4webtrees 1.28.0, #27), and a
+/// married name below a name (`2 _MARNM`). Against an older API without `nameParts`: given and surname of the
+/// first name split from its value, as the edit form does.
+List<Map<String, dynamic>> _nameRows(List<Map<String, dynamic>> facts, AppLocalizations l10n) {
   String shown(String gedcomName) => gedcomName.replaceAll('/', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  Map<String, dynamic> row(String tag, String label, String? value) => {'tag': tag, 'label': label, 'value': value};
   final names = facts.where((f) => f['tag'] == 'NAME').toList();
   return [
     for (final (i, name) in names.indexed) ...[
       if (i > 0)
-        {
-          'tag': '_OTHER_NAME',
-          'label': name['typeLabel'] as String? ?? name['label'] as String? ?? '',
-          'value': shown(name['value'] as String? ?? ''),
-        },
+        row('_OTHER_NAME', name['typeLabel'] as String? ?? name['label'] as String? ?? '', shown(name['value'] as String? ?? '')),
+      ..._namePartRows(name, isFirst: i == 0, l10n: l10n, row: row),
       for (final detail in (name['details'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>())
-        if (detail['tag'] == '_MARNM')
-          {'tag': '_MARNM', 'label': detail['label'] as String? ?? '', 'value': shown(detail['value'] as String? ?? '')},
+        if (detail['tag'] == '_MARNM') row('_MARNM', detail['label'] as String? ?? '', shown(detail['value'] as String? ?? '')),
     ],
+  ];
+}
+
+/// The parts of a name as api4webtrees names them in `nameParts`, in the order of a name.
+const _namePartKeys = ['prefix', 'given', 'callName', 'nickname', 'surnamePrefix', 'surname', 'suffix'];
+
+String namePartLabel(String key, AppLocalizations l10n) => switch (key) {
+  'prefix' => l10n.namePrefix,
+  'given' => l10n.givenName,
+  'callName' => l10n.callName,
+  'nickname' => l10n.nickname,
+  'surnamePrefix' => l10n.surnamePrefix,
+  'surname' => l10n.surname,
+  'suffix' => l10n.nameSuffix,
+  _ => key,
+};
+
+List<Map<String, dynamic>> _namePartRows(
+  Map<String, dynamic> name, {
+  required bool isFirst,
+  required AppLocalizations l10n,
+  required Map<String, dynamic> Function(String tag, String label, String? value) row,
+}) {
+  final parts = name['nameParts'] as Map<String, dynamic>?;
+  if (parts == null) {
+    if (!isFirst) return [];
+    final (given, surname) = splitGedcomName(name['value'] as String? ?? '');
+    return [row('_GIVN', l10n.givenName, given), row('_SURN', l10n.surname, surname)];
+  }
+  // A name without GIVN/SURN lines: what its value says, like webtrees.
+  final (splitGiven, splitSurname) = splitGedcomName(name['value'] as String? ?? '');
+  String? part(String key) {
+    final value = (parts[key] as String?)?.trim();
+    return value == null || value.isEmpty ? null : value;
+  }
+
+  final given = part('given') ?? (splitGiven.isEmpty ? null : splitGiven);
+  final surname = part('surname') ?? (splitSurname.isEmpty ? null : splitSurname);
+  return [
+    for (final (tag, label, value) in [
+      ('_NPFX', l10n.namePrefix, part('prefix')),
+      ('_GIVN', l10n.givenName, given),
+      ('_RUFNAME', l10n.callName, part('callName')),
+      ('_NICK', l10n.nickname, part('nickname')),
+      ('_SPFX', l10n.surnamePrefix, part('surnamePrefix')),
+      ('_SURN', l10n.surname, surname),
+      ('_NSFX', l10n.nameSuffix, part('suffix')),
+    ])
+      if (value != null) row(tag, label, value),
   ];
 }
 
@@ -183,6 +218,9 @@ class PersonDetailScreen extends ConsumerStatefulWidget {
 
 class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
   late Future<Map<String, dynamic>> _future;
+
+  /// Bumped after an illness is added, so the illnesses card loads again.
+  int _illnessReloads = 0;
   /// The person currently shown (the active one of the person history).
   late String _xref;
   bool _editing = false;
@@ -322,6 +360,7 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
         // it throws in tests and shows a debug-mode error overlay).
         setState(() {
           _future = _load();
+          _illnessReloads++;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(l10n.factSaved)),
@@ -455,7 +494,8 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
           ),
         );
       }
-    } on Exception catch (e) {
+    } on Exception catch (e, stackTrace) {
+      DiagnosticLog.instance.error('person_detail_screen', e, stackTrace);
       if (!mounted) return false;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.uploadFailedError('$e'))),
@@ -535,7 +575,8 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
     final Map<String, dynamic> request;
     try {
       request = await client.createShareRequest(tree, _xref);
-    } on Exception catch (e) {
+    } on Exception catch (e, stackTrace) {
+      DiagnosticLog.instance.error('person_detail_screen', e, stackTrace);
       if (!mounted) return;
       _showServerErrorDialog(describeServerError(e));
       return;
@@ -617,7 +658,8 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
     final Map<String, dynamic> template;
     try {
       template = await client.shareRequestEmailTemplate(tree, token);
-    } on Exception catch (e) {
+    } on Exception catch (e, stackTrace) {
+      DiagnosticLog.instance.error('person_detail_screen', e, stackTrace);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.couldNotLoadEmailTemplateError('$e'))),
@@ -696,6 +738,7 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
           );
         }
         if (snapshot.hasError) {
+          DiagnosticLog.instance.error('person_detail_screen', snapshot.error!, snapshot.stackTrace);
           return Scaffold(
             appBar: AppBar(),
             body: SafeArea(
@@ -745,6 +788,7 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
         final photoUrl = person['thumb'] as String?;
         final fab = _editing ? null : _buildTreeButton();
         final isDead = person['isDead'] as bool? ?? false;
+        final relationship = data['relationship'] as String? ?? '';
         final useTwoColumn = _useTwoColumnLayout(context);
         // Fixed-ish corner size for the screen-wide banderole, capped so it
         // doesn't dominate a small phone screen.
@@ -848,6 +892,20 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
                       ),
                     ),
                   ),
+                // How this person is related to the account's own individual, as webtrees names it ("Großvater").
+                if (relationship.isNotEmpty)
+                  Padding(
+                    key: const Key('personRelationship'),
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      relationship,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -859,6 +917,9 @@ class _PersonDetailScreenState extends ConsumerState<PersonDetailScreen> {
               // the user can still collapse it back down if they want to.
               initiallyExpanded: useTwoColumn,
             ),
+          // Confidential, so not among the facts - the family-health module hands them out (#54).
+          if (!_editing)
+            PersonIllnessesCard(key: ValueKey('illnesses-$_xref-$_illnessReloads'), xref: _xref),
           if (_editing)
             _EditFactsSection(
               key: _editKey,
@@ -1259,21 +1320,10 @@ class _FactsCardState extends State<_FactsCard> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    Map<String, dynamic>? nameFact;
-    for (final f in widget.facts) {
-      if (f['tag'] == 'NAME') {
-        nameFact = f;
-        break;
-      }
-    }
-    // Given/surname aren't worth a row in the collapsed view - the full
-    // name is already up top next to the photo - but under "Mehr anzeigen"
-    // they're useful on their own (e.g. to see exactly what will split into
-    // which field before editing).
-    final nameRows = [
-      if (nameFact != null) ..._givenSurnameRows(nameFact, l10n),
-      ..._otherNameRows(widget.facts),
-    ];
+    // The names and their parts aren't worth a row in the collapsed view -
+    // the first name is already up top next to the photo, as in webtrees -
+    // but under "Mehr anzeigen" every name shows with all of its parts.
+    final nameRows = _nameRows(widget.facts, l10n);
 
     final visible = widget.facts.where((f) => f['tag'] != 'NAME').toList();
     final primary = _sortedByFieldOrder(
@@ -1463,8 +1513,10 @@ class _EditableFact {
     this.valueController,
     this.dateController,
     this.placeController,
+    this.namePartControllers,
     String? sex,
   }) : sexValue = sex,
+       _originalNameParts = {for (final e in (namePartControllers ?? {}).entries) e.key: e.value.text},
        _originalGiven = givenController?.text,
        _originalSurname = surnameController?.text,
        _originalValue = valueController?.text,
@@ -1472,7 +1524,7 @@ class _EditableFact {
        _originalPlace = placeController?.text,
        _originalSex = sex;
 
-  factory _EditableFact.fromJson(Map<String, dynamic> json, {String? rawSex}) {
+  factory _EditableFact.fromJson(Map<String, dynamic> json, {String? rawSex, bool canWriteNameParts = false}) {
     final tag = json['tag'] as String;
     final label = json['label'] as String? ?? tag;
     final factId = json['id'] as String?;
@@ -1490,6 +1542,20 @@ class _EditableFact {
 
     switch (tag) {
       case 'NAME':
+        // api4webtrees 46+: the name as shown and each of its parts on their own, as webtrees edits them - so
+        // given names that differ from the shown ones (GIVN "Hans Peter Josef" under "Hans /Muster/") survive.
+        final parts = json['nameParts'];
+        if (canWriteNameParts && parts is Map<String, dynamic>) {
+          return _EditableFact(
+            tag: tag,
+            factId: factId,
+            label: label,
+            valueController: TextEditingController(text: value),
+            namePartControllers: {
+              for (final key in _namePartKeys) key: TextEditingController(text: (parts[key] as String?)?.trim() ?? ''),
+            },
+          );
+        }
         final (given, surname) = splitGedcomName(value);
         return _EditableFact(
           tag: tag,
@@ -1550,7 +1616,15 @@ class _EditableFact {
   final TextEditingController? valueController;
   final TextEditingController? dateController;
   final TextEditingController? placeController;
+
+  /// The parts of a name (`nameParts` keys, see [_namePartKeys]) - null unless the server can write them.
+  final Map<String, TextEditingController>? namePartControllers;
+
+  /// Whether the empty name parts beyond given name and surname are shown too.
+  bool isShowingAllNameParts = false;
   String? sexValue;
+
+  final Map<String, String> _originalNameParts;
 
   final String? _originalGiven;
   final String? _originalSurname;
@@ -1560,6 +1634,7 @@ class _EditableFact {
   final String? _originalSex;
 
   String? get currentValue {
+    if (tag == 'NAME' && namePartControllers != null) return valueController!.text.trim();
     if (tag == 'NAME') {
       return buildGedcomName(givenController!.text, surnameController!.text);
     }
@@ -1577,7 +1652,21 @@ class _EditableFact {
     return (text == null || text.isEmpty) ? null : text;
   }
 
+  /// The name parts changed since loading (empty = remove the line) - the others stay on the server as they are.
+  /// Null for anything but a name with parts.
+  Map<String, String>? get changedNameParts {
+    final controllers = namePartControllers;
+    if (controllers == null) return null;
+    return {
+      for (final e in controllers.entries)
+        if (e.value.text.trim() != _originalNameParts[e.key]) e.key: e.value.text.trim(),
+    };
+  }
+
   bool get isDirty {
+    if (tag == 'NAME' && namePartControllers != null) {
+      return valueController!.text.trim() != (_originalValue ?? '').trim() || changedNameParts!.isNotEmpty;
+    }
     if (tag == 'NAME') {
       return givenController!.text.trim() != (_originalGiven ?? '') ||
           surnameController!.text.trim() != (_originalSurname ?? '');
@@ -1595,6 +1684,9 @@ class _EditableFact {
     valueController?.dispose();
     dateController?.dispose();
     placeController?.dispose();
+    for (final controller in namePartControllers?.values ?? <TextEditingController>[]) {
+      controller.dispose();
+    }
   }
 }
 
@@ -1640,9 +1732,10 @@ class _EditFactsSectionState extends ConsumerState<_EditFactsSection> {
       (f) => !_nonEditableFactTags.contains(f['tag']),
     ).toList();
     final sorted = _sortedByFieldOrder(editable);
+    final canWriteNameParts = (ref.read(apiLevelProvider).value ?? 0) >= namePartsApiLevel;
     _fields = [
       for (final f in sorted)
-        _EditableFact.fromJson(f, rawSex: widget.rawSex),
+        _EditableFact.fromJson(f, rawSex: widget.rawSex, canWriteNameParts: canWriteNameParts),
     ];
   }
 
@@ -1672,6 +1765,7 @@ class _EditFactsSectionState extends ConsumerState<_EditFactsSection> {
           value: field.currentValue,
           date: field.currentDate,
           place: field.currentPlace,
+          nameParts: field.changedNameParts,
         );
         if (result['ok'] != true) {
           throw Exception(
@@ -1685,7 +1779,8 @@ class _EditFactsSectionState extends ConsumerState<_EditFactsSection> {
       widget.savingNotifier.value = false;
       if (!mounted) return;
       widget.onSaved();
-    } on Exception catch (e) {
+    } on Exception catch (e, stackTrace) {
+      DiagnosticLog.instance.error('person_detail_screen', e, stackTrace);
       widget.savingNotifier.value = false;
       if (!mounted) return;
       setState(() => _error = l10n.saveFailedError('$e'));
@@ -1723,9 +1818,46 @@ class _EditFactsSectionState extends ConsumerState<_EditFactsSection> {
     style: const TextStyle(fontSize: 12, color: AppColors.textTertiary),
   );
 
+  /// A name as webtrees edits it: the name as shown, then its parts - given names and surname always, the
+  /// others when they hold something or on request.
+  Widget _buildNamePartsEditor(_EditableFact field, AppLocalizations l10n) {
+    final controllers = field.namePartControllers!;
+    bool isShown(String key) =>
+        field.isShowingAllNameParts || key == 'given' || key == 'surname' || controllers[key]!.text.isNotEmpty;
+    return Column(
+      key: ValueKey('nameEditor_${field.factId}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _fieldLabel(field.label),
+        const SizedBox(height: 6),
+        TextField(
+          key: const ValueKey('nameAsShown'),
+          controller: field.valueController,
+          decoration: InputDecoration(labelText: l10n.nameAsShown, helperText: l10n.nameAsShownHint),
+        ),
+        for (final key in _namePartKeys)
+          if (isShown(key)) ...[
+            const SizedBox(height: 8),
+            TextField(
+              key: ValueKey('namePart_$key'),
+              controller: controllers[key],
+              decoration: InputDecoration(labelText: namePartLabel(key, l10n)),
+            ),
+          ],
+        if (!field.isShowingAllNameParts && _namePartKeys.any((key) => !isShown(key)))
+          TextButton(
+            onPressed: () => setState(() => field.isShowingAllNameParts = true),
+            child: Text(l10n.moreNameParts),
+          ),
+      ],
+    );
+  }
+
   Widget _buildFieldEditor(_EditableFact field) {
     final l10n = AppLocalizations.of(context)!;
     switch (field.tag) {
+      case 'NAME' when field.namePartControllers != null:
+        return _buildNamePartsEditor(field, l10n);
       case 'NAME':
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

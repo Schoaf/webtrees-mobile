@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:dio/dio.dart';
 
+import '../services/diagnostic_log.dart';
 import '../utils/open_deep_link.dart';
 import '../utils/webtrees_url.dart';
 
@@ -9,6 +10,18 @@ import '../utils/webtrees_url.dart';
 /// through one stale-connection retry - see the `onError` interceptor
 /// below.
 const _kRetriedKey = 'webtreesClient.retriedStaleConnection';
+
+/// [RequestOptions.extra] key holding when a request started, for the
+/// diagnostic log.
+const _kStartedKey = 'webtreesClient.started';
+
+Duration? _durationOf(RequestOptions options) => switch (options.extra[_kStartedKey]) {
+  final DateTime started => DateTime.now().difference(started),
+  _ => null,
+};
+
+/// Route name of the family-health module (folder `family-health`).
+const familyHealthModuleSlug = '_family-health_';
 
 /// Talks to a webtrees instance's `api4webtrees` module.
 ///
@@ -20,7 +33,9 @@ const _kRetriedKey = 'webtreesClient.retriedStaleConnection';
 /// where `$path` is already `/`). Strict cookie jars refuse to resend a
 /// cookie whose path doesn't prefix-match the request path, so `//` silently
 /// breaks the session. Until that's fixed upstream, every real-world
-/// instance can hit this, so we just track the raw cookie ourselves.
+/// instance can hit this, so we just track the raw cookies ourselves - all
+/// of them by name: a hoster may add its own (load balancer, bot
+/// protection), and keeping only one of them loses the webtrees session.
 class WebtreesClient {
   WebtreesClient({required String baseUrl})
     : _baseUrl = baseUrl.endsWith('/') ? baseUrl : '$baseUrl/',
@@ -48,8 +63,10 @@ class WebtreesClient {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
-          if (_cookie != null) {
-            options.headers['Cookie'] = _cookie;
+          options.extra[_kStartedKey] = DateTime.now();
+          final cookie = sessionCookie;
+          if (cookie != null) {
+            options.headers['Cookie'] = cookie;
           }
           // api4webtrees answers labels and values (fact names, "Female",
           // dates ...) in this language - the app's, not the server's.
@@ -62,10 +79,21 @@ class WebtreesClient {
           handler.next(options);
         },
         onResponse: (response, handler) {
+          DiagnosticLog.instance.request(
+            response.requestOptions,
+            response: response,
+            duration: _durationOf(response.requestOptions),
+          );
           _captureCookie(response);
           handler.next(response);
         },
         onError: (error, handler) async {
+          DiagnosticLog.instance.request(
+            error.requestOptions,
+            response: error.response,
+            error: error,
+            duration: _durationOf(error.requestOptions),
+          );
           if (error.response != null) {
             _captureCookie(error.response!);
           }
@@ -116,32 +144,60 @@ class WebtreesClient {
   /// interceptor logic without touching the network. Not used by app code.
   Dio get debugDio => _dio;
 
-  String? _cookie;
+  /// Cookie name -> value, in the order the server set them.
+  final Map<String, String> _cookies = {};
   String? _csrfToken;
   String? _serverBaseUrl;
 
-  bool get hasSession => _cookie != null;
+  bool get hasSession => _cookies.isNotEmpty;
 
   void _captureCookie(Response response) {
-    final setCookie = response.headers['set-cookie'];
-    if (setCookie == null || setCookie.isEmpty) return;
-    // Keep only the "name=value" pair, drop path/domain/flags — we send it
-    // back verbatim on every request regardless of path, sidestepping the
-    // path=// bug entirely.
-    _cookie = setCookie.last.split(';').first;
+    for (final header in response.headers['set-cookie'] ?? const <String>[]) {
+      // Keep only the "name=value" pair, drop path/domain/flags — we send
+      // them back verbatim on every request regardless of path, sidestepping
+      // the path=// bug entirely.
+      final parts = header.split(';');
+      final pair = parts.first.trim();
+      final separator = pair.indexOf('=');
+      if (separator <= 0) continue;
+      final name = pair.substring(0, separator);
+      final value = pair.substring(separator + 1);
+      final isDeleted = value.isEmpty || value == 'deleted' || parts.skip(1).any(_isExpiredAttribute);
+      if (isDeleted) {
+        _cookies.remove(name);
+      } else {
+        _cookies[name] = value;
+      }
+    }
   }
 
-  /// Restore a previously-saved session cookie (e.g. from secure storage) so
-  /// the user doesn't have to log in again on every app launch.
+  static bool _isExpiredAttribute(String attribute) {
+    final trimmed = attribute.trim().toLowerCase();
+    if (!trimmed.startsWith('max-age=')) return false;
+    final maxAge = int.tryParse(trimmed.substring('max-age='.length));
+    return maxAge != null && maxAge <= 0;
+  }
+
+  /// Restore previously-saved session cookies (e.g. from secure storage) so
+  /// the user doesn't have to log in again on every app launch. [cookie] is
+  /// a `Cookie` header value: one or more `name=value` pairs joined by `; `.
   void restoreSession({required String cookie, String? csrfToken}) {
-    _cookie = cookie;
+    _cookies.clear();
+    for (final pair in cookie.split(';')) {
+      final trimmed = pair.trim();
+      final separator = trimmed.indexOf('=');
+      if (separator <= 0) continue;
+      _cookies[trimmed.substring(0, separator)] = trimmed.substring(separator + 1);
+    }
     _csrfToken = csrfToken;
   }
 
-  String? get sessionCookie => _cookie;
+  /// All cookies as one `Cookie` header value, null without any.
+  String? get sessionCookie =>
+      _cookies.isEmpty ? null : _cookies.entries.map((cookie) => '${cookie.key}=${cookie.value}').join('; ');
 
   void clearSession() {
-    _cookie = null;
+    _cookies.clear();
     _csrfToken = null;
   }
 
@@ -149,7 +205,7 @@ class WebtreesClient {
   /// carry the same session — Flutter's image loader doesn't go through
   /// this client's Dio instance (and its cookie interceptor) on its own.
   Map<String, String> get imageHeaders => {
-    'Cookie': ?_cookie,
+    'Cookie': ?sessionCookie,
   };
 
   /// webtrees names every custom module's route `_<folder-name>_`
@@ -179,19 +235,32 @@ class WebtreesClient {
     throw UnexpectedResponseException(response.statusCode);
   }
 
+  /// Whether [response] redirects to the pretty form of [route] - webtrees'
+  /// answer to the index.php form when "pretty URLs" are on (possibly with a
+  /// wrong subfolder). Other redirects - to https, to www, or webtrees' 302
+  /// to its home page for a tree the visitor can't see - mustn't switch.
+  static bool _isRedirectToPrettyForm(Response<dynamic> response, String route) {
+    final location = response.headers.value('location');
+    if (!_isRedirect(response) || location == null) return false;
+    final target = response.requestOptions.uri.resolve(location);
+    return !target.queryParameters.containsKey('route') && target.path.endsWith(Uri(path: route).path);
+  }
+
+  // Some actions (Pair, reached before any tree is even known) have no
+  // tree segment at all in their route - not an empty one. Mirrors the
+  // PHP side's own actionUrl($action, tree: null).
+  static String _moduleRoute(String action, String? tree, String moduleSlug) =>
+      tree == null || tree.isEmpty ? '/module/$moduleSlug/$action' : '/module/$moduleSlug/$action/$tree';
+
   Uri _moduleUri(
     String action,
     String? tree, [
     Map<String, dynamic>? query,
     String moduleSlug = '_api4webtrees_',
   ]) {
-    // Some actions (Pair, reached before any tree is even known) have no
-    // tree segment at all in their route - not an empty one. Mirrors the
-    // PHP side's own actionUrl($action, tree: null).
-    final route = tree == null || tree.isEmpty ? '/module/$moduleSlug/$action' : '/module/$moduleSlug/$action/$tree';
     return webtreesUrl(
       _baseUrl,
-      route,
+      _moduleRoute(action, tree, moduleSlug),
       usePrettyUrls: usePrettyUrls,
       query: {for (final e in (query ?? const {}).entries) e.key: '${e.value}'},
     );
@@ -230,12 +299,26 @@ class WebtreesClient {
   ///
   /// [lang] (e.g. "de") picks the language of the texts in `login`.
   Future<Map<String, dynamic>> info(String? tree, {String? lang}) async {
-    var response = await _dio.getUri(_moduleUri('Info', tree, {'lang': ?lang}));
-    if (_isRedirect(response) && !usePrettyUrls) {
+    Future<Response<dynamic>> get() => _dio.getUri(_moduleUri('Info', tree, {'lang': ?lang}));
+    var response = await get();
+    if (usePrettyUrls && !_isRedirect(response) && response.data is! Map<String, dynamic>) {
+      // The pretty form may stem from one stray redirect (https, www, a
+      // proxy) on a server without pretty URLs - and would stay wrong for
+      // good, as only Info's rewriteUrls corrects it. Try index.php again.
+      usePrettyUrls = false;
+      response = await get();
+    }
+    if (!usePrettyUrls && _isRedirectToPrettyForm(response, _moduleRoute('Info', tree, '_api4webtrees_'))) {
       // A server with "pretty URLs" redirects the index.php form - ask again
       // in its own form instead of following (its redirect may be wrong).
       usePrettyUrls = true;
-      response = await _dio.getUri(_moduleUri('Info', tree, {'lang': ?lang}));
+      response = await get();
+    }
+    if (_isRedirect(response) && tree != null && tree.isNotEmpty) {
+      // webtrees sends a tree the visitor can't see (members only, the
+      // session expired) to its home page. Info covers every tree anyway.
+      tree = null;
+      response = await get();
     }
     final data = _json(response);
     if (data['rewriteUrls'] is bool) usePrettyUrls = data['rewriteUrls'] as bool;
@@ -250,6 +333,8 @@ class WebtreesClient {
     return data;
   }
 
+  static bool _isPingAnswer(String? body) => const {'OK', 'WARNING', 'ERROR'}.contains(body?.trim());
+
   /// Whether this address is a webtrees site at all, via webtrees' own
   /// `/ping` route (there since 2.0, answers OK/WARNING/ERROR as plain
   /// text). Lets a failed `Info` tell "api4webtrees missing" apart from
@@ -261,12 +346,18 @@ class WebtreesClient {
         options: Options(responseType: ResponseType.plain),
       );
       var response = await ping();
-      if (_isRedirect(response) && !usePrettyUrls) {
+      if (usePrettyUrls && !_isPingAnswer(response.data)) {
+        // As in info(): don't stay stuck on a wrong guess.
+        usePrettyUrls = false;
+        response = await ping();
+      }
+      if (!usePrettyUrls && _isRedirectToPrettyForm(response, '/ping')) {
         usePrettyUrls = true;
         response = await ping();
       }
-      return const {'OK', 'WARNING', 'ERROR'}.contains(response.data?.trim());
-    } on DioException catch (e) {
+      return _isPingAnswer(response.data);
+    } on DioException catch (e, stackTrace) {
+      DiagnosticLog.instance.error('webtrees_client', e, stackTrace);
       // ERROR comes as 503, which this client's validateStatus treats as an error.
       return e.response?.data.toString().trim() == 'ERROR';
     }
@@ -359,6 +450,45 @@ class WebtreesClient {
     return _json(response);
   }
 
+  /// `POST Device {deviceName}` (api4webtrees level 47, signed in): a
+  /// device token, so this device can sign in again without the password
+  /// once the server has dropped the session - see [signInWithDeviceToken].
+  /// Answer `{ok, deviceToken}` or `{ok: false, error}`.
+  Future<Map<String, dynamic>> issueDeviceToken(String deviceName) async {
+    final response = await _dio.postUri(
+      _moduleUri('Device', null),
+      data: {'deviceName': deviceName},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// `POST Device {deviceToken}`: signs this session in as the token's
+  /// user. The answer's `deviceToken` replaces the one sent - store it at
+  /// once. Errors: `device-invalid`, `device-expired`, `device-revoked`
+  /// (the token is gone) and `device-busy` (try again).
+  Future<Map<String, dynamic>> signInWithDeviceToken(String token) async {
+    final response = await _dio.postUri(
+      _moduleUri('Device', null),
+      data: {'deviceToken': token},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    final data = _json(response);
+    final csrf = data['csrf'];
+    if (csrf is String) _csrfToken = csrf;
+    return data;
+  }
+
+  /// `POST DeviceDelete {deviceToken}`: disconnects this device on the
+  /// server. Always answers `{ok: true}`.
+  Future<void> deleteDeviceToken(String token) async {
+    await _dio.postUri(
+      _moduleUri('DeviceDelete', null),
+      data: {'deviceToken': token},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+  }
+
   Future<Map<String, dynamic>> individuals(
     String tree, {
     String? query,
@@ -433,6 +563,7 @@ class WebtreesClient {
     String? value,
     String? date,
     String? place,
+    Map<String, String>? nameParts,
   }) async {
     final response = await _dio.postUri(
       _moduleUri('Fact', tree, {'xref': xref}),
@@ -442,6 +573,8 @@ class WebtreesClient {
         'value': ?value,
         'date': ?date,
         'place': ?place,
+        // Only the parts that changed: one not sent stays on the server as it is (api4webtrees 46).
+        if (nameParts != null && nameParts.isNotEmpty) 'nameParts': nameParts,
       },
       options: Options(contentType: Headers.jsonContentType),
     );
@@ -596,6 +729,100 @@ class WebtreesClient {
     final data = _json(response)['data'];
     if (data is! List) return [];
     return data.whereType<String>().toList();
+  }
+
+  // --- family-health: illnesses in the family (separate, optional module) ---
+
+  /// The family history from the family-health module: `{subjects: [{xref, name}], xref, earlyAge,
+  /// illnesses: [{xref, name, relationship, degree, illness, category, icd, date, dateText, age, isEarly}]}`
+  /// for [xref] - the account's own individual (default) or one of its children under 18.
+  Future<Map<String, dynamic>> familyHistory(String tree, {String? xref}) async {
+    final response = await _dio.getUri(_moduleUri('FamilyHistory', tree, {'xref': ?xref}, familyHealthModuleSlug));
+    return _json(response);
+  }
+
+  /// Every illness the account may see (family-health `Illnesses`): `{illnesses: [{xref, name, illness, category,
+  /// date, degree}]}` - for the tree view.
+  Future<Map<String, dynamic>> familyHealthIllnesses(String tree) async {
+    final response = await _dio.getUri(_moduleUri('Illnesses', tree, null, familyHealthModuleSlug));
+    return _json(response);
+  }
+
+  /// Records an illness of [xref] (family-health `Illness`, editors only): the module writes the fact itself -
+  /// confidential, through pending changes - and adds a new name with [category] to its catalog.
+  /// `{ok: true}`, or `{ok: false, error}` with the reason in the user's language.
+  Future<Map<String, dynamic>> postFamilyHealthIllness(
+    String tree,
+    String xref, {
+    required String illness,
+    String? date,
+    String? category,
+  }) async {
+    final response = await _dio.postUri(
+      _moduleUri('Illness', tree, null, familyHealthModuleSlug),
+      data: {'xref': xref, 'illness': illness, 'date': ?date, 'category': ?category},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// The illnesses of [xref] for their page (family-health `PersonIllnesses`): `{illnesses: [{id, illness, category,
+  /// icd, date, dateText, isPending}], canEdit}` - empty when the account may not see them.
+  Future<Map<String, dynamic>> familyHealthPersonIllnesses(String tree, String xref) async {
+    final response = await _dio.getUri(_moduleUri('PersonIllnesses', tree, {'xref': xref}, familyHealthModuleSlug));
+    return _json(response);
+  }
+
+  /// Changes the illness [id] of [xref] (family-health `IllnessUpdate`, editors only). Answers like
+  /// [postFamilyHealthIllness].
+  Future<Map<String, dynamic>> postFamilyHealthIllnessUpdate(
+    String tree,
+    String xref, {
+    required String id,
+    required String illness,
+    required String date,
+  }) async {
+    final response = await _dio.postUri(
+      _moduleUri('IllnessUpdate', tree, null, familyHealthModuleSlug),
+      data: {'xref': xref, 'id': id, 'illness': illness, 'date': date},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// Deletes the illness [id] of [xref] (family-health `IllnessDelete`, editors only). Answers like
+  /// [postFamilyHealthIllness].
+  Future<Map<String, dynamic>> postFamilyHealthIllnessDelete(String tree, String xref, {required String id}) async {
+    final response = await _dio.postUri(
+      _moduleUri('IllnessDelete', tree, null, familyHealthModuleSlug),
+      data: {'xref': xref, 'id': id},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// Who the account decides for in family-health (`Participation`): `{subjects: [{xref, name, isOptedOut}],
+  /// canManage, optedOut: [{xref, name}]}` - the own individual and children under 18; optedOut for managers only.
+  Future<Map<String, dynamic>> familyHealthParticipation(String tree) async {
+    final response = await _dio.getUri(_moduleUri('Participation', tree, null, familyHealthModuleSlug));
+    return _json(response);
+  }
+
+  /// Takes [xref] out of family health or back in: nobody sees their illnesses while [isOptedOut]. Answers like
+  /// [postFamilyHealthIllness].
+  Future<Map<String, dynamic>> postFamilyHealthParticipation(String tree, String xref, {required bool isOptedOut}) async {
+    final response = await _dio.postUri(
+      _moduleUri('Participation', tree, null, familyHealthModuleSlug),
+      data: {'xref': xref, 'isOptedOut': isOptedOut},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// The module's categories (`[{id, name}]`, names in the user's language) and its catalog of illnesses.
+  Future<Map<String, dynamic>> familyHealthCatalog(String tree) async {
+    final response = await _dio.getUri(_moduleUri('Catalog', tree, null, familyHealthModuleSlug));
+    return _json(response);
   }
 
   // --- webtrees-contribution-request: "ask a relative to help" (separate, optional module,
