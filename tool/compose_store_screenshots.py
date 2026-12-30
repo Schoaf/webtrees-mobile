@@ -81,6 +81,8 @@ CAPTIONS = {
         "search": "Schnell Nachschlagen?\nKein Problem!",
         "person_detail": "Detaillierte Einzelansichten",
         "tree_view": "Interaktiver Stammbaum\n> mobile friendly <",
+        "tree_colours": "Familienlinien\nin Farbe",
+        "photos": "Wer ist auf dem Foto?\nEinfach markieren",
         "family_health": "Familiengesundheit\nauf einen Blick",
     },
     "en": {
@@ -88,6 +90,8 @@ CAPTIONS = {
         "search": "Need to look something up?\nNo problem!",
         "person_detail": "Detailed individual views",
         "tree_view": "Interactive family tree\n> mobile friendly <",
+        "tree_colours": "Family lines\nin colour",
+        "photos": "Who's in the photo?\nJust tag them",
         "family_health": "Family health\nat a glance",
     },
     "nl": {
@@ -95,6 +99,8 @@ CAPTIONS = {
         "search": "Snel iets opzoeken?\nGeen probleem!",
         "person_detail": "Gedetailleerde persoonsweergave",
         "tree_view": "Interactieve stamboom\n> mobile friendly <",
+        "tree_colours": "Familielijnen\nin kleur",
+        "photos": "Wie staat er op de foto?\nGewoon markeren",
         "family_health": "Familiegezondheid\nin één oogopslag",
     },
 }
