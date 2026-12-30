@@ -5,7 +5,8 @@ Features:
 • Edit facts directly in the app
 • Add new people to the family tree
 • Interactive family tree view with ancestors, siblings and children
-• Take or choose photos for people
+• Family tree in colour: see at a glance who belongs to which family line
+• Take or choose photos, tag people on group photos, crop the profile picture and turn crooked shots with one tap
 • Biometric unlock (Face ID / fingerprint)
 • Family health: the family's health history for the doctor (with the webtrees-family-health module)
 • Available in English, German and Dutch

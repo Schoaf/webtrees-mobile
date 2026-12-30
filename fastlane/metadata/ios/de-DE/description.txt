@@ -5,7 +5,8 @@ Funktionen:
 • Fakten direkt in der App bearbeiten
 • Neue Personen zum Stammbaum hinzufügen
 • Interaktive Stammbaum-Ansicht mit Vorfahren, Geschwistern und Kindern
-• Fotos für Personen aufnehmen oder auswählen
+• Stammbaum in Farben: auf einen Blick sehen, wer zu welcher Familie gehört
+• Fotos aufnehmen oder auswählen, Personen auf Gruppenfotos markieren, das Profilbild zuschneiden und schiefe Aufnahmen mit einem Tipp drehen
 • Biometrische Entsperrung (Face ID / Fingerabdruck)
 • Familiengesundheit: Familienanamnese für den Arztbesuch (mit dem Modul webtrees-family-health)
 • Verfügbar auf Deutsch, Englisch und Niederländisch

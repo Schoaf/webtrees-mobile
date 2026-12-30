@@ -5,7 +5,8 @@ Functies:
 • Feiten direct in de app bewerken
 • Nieuwe personen aan de stamboom toevoegen
 • Interactieve stamboomweergave met voorouders, broers en zussen en kinderen
-• Foto’s voor personen maken of kiezen
+• Stamboom in kleur: zie in één oogopslag wie bij welke familielijn hoort
+• Foto’s maken of kiezen, personen op groepsfoto’s markeren, de profielfoto bijsnijden en scheve opnames met één tik draaien
 • Biometrische ontgrendeling (Face ID / vingerafdruk)
 • Gezondheid in de familie: de familieanamnese voor de arts (met de module webtrees-family-health)
 • Beschikbaar in het Nederlands, Duits en Engels
