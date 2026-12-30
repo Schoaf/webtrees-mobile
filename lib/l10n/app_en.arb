@@ -345,6 +345,7 @@
   "searchOtherPerson": "Search for someone else …",
   "rotatePhotoTooltip": "Rotate",
   "photoTurned": "Photo turned.",
+  "photoTurnedPending": "Photo turned – awaiting approval.",
   "unlinkPerson": "Remove link",
   "setFrame": "Add a frame",
   "withoutFrame": "Without a frame",

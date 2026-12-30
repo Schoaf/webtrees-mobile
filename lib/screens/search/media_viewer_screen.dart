@@ -153,16 +153,12 @@ class _MediaViewerScreenState extends ConsumerState<MediaViewerScreen> {
         _showMessage(l10n.rejectedError('${result['error']}'));
         return;
       }
-      // Same addresses, new pictures: drop the old ones from every cache.
-      final headers = ref.read(webtreesClientProvider).imageHeaders;
-      for (final url in {photo['file'], photo['thumb']}.whereType<String>()) {
-        await NetworkImage(url, headers: headers).evict();
-        _images.remove(url);
-      }
       _hasChanged = true;
+      // The turned image is a new file: take its addresses and the turned frames.
+      await _loadMarks(photo['xref'] as String, isTurned: true);
+      if (!mounted) return;
       setState(() => _turnedCount[photo['xref'] as String] = (_turnedCount[photo['xref']] ?? 0) + 1);
-      _loadMarks(photo['xref'] as String);
-      _showMessage(l10n.photoTurned);
+      _showMessage(result['pending'] == true ? l10n.photoTurnedPending : l10n.photoTurned);
     } on Exception catch (e, stackTrace) {
       DiagnosticLog.instance.error('media_viewer_screen', e, stackTrace);
       if (mounted) _showMessage(l10n.connectionFailedError('$e'));
@@ -171,12 +167,20 @@ class _MediaViewerScreenState extends ConsumerState<MediaViewerScreen> {
     }
   }
 
-  Future<void> _loadMarks(String media) async {
+  /// [isTurned]: the photo was just turned - it is a new file now, so its addresses are taken too.
+  Future<void> _loadMarks(String media, {bool isTurned = false}) async {
     try {
       final result = await ref.read(webtreesClientProvider).mediaObject(ref.read(treeNameProvider), media);
       if (!mounted || result['ok'] == false) return;
+      final files = (result['files'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
       setState(() {
         _mediaObjects[media] = result;
+        if (isTurned && files.isNotEmpty) {
+          for (final photo in _photos.where((photo) => photo['xref'] == media)) {
+            photo['file'] = files.first['file'];
+            photo['thumb'] = files.first['thumb'];
+          }
+        }
         // This person's own frame, e.g. after the photo was turned.
         final own = (result['people'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>().where(
           (person) => person['xref'] == widget.personXref,
