@@ -1,2 +1,1 @@
-- Eenvoudig inloggen met vingerafdruk of Face ID
-- Ondersteunt de wachtwoordbeheerder van je systeem
+- Foto's draaien: één tik en de foto staat goed – gemarkeerde personen draaien mee (vereist api4webtrees 1.49)
