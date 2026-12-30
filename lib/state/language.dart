@@ -44,7 +44,7 @@ Future<String?> loadLanguagePreference() async {
 }
 
 /// Languages the app is translated into, with their own names for the picker.
-const appLanguages = {'de': 'Deutsch', 'en': 'English', 'nl': 'Nederlands'};
+const appLanguages = {'de': 'Deutsch', 'en': 'English', 'es': 'Español', 'nl': 'Nederlands'};
 
 /// The app's locale: the [picked] language, or "like the device" - the device
 /// language if the app has it, English otherwise. Keeps the device's country
