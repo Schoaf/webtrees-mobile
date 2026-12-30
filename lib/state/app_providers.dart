@@ -226,8 +226,8 @@ final apiLevelProvider = FutureProvider<int?>((ref) async {
 /// levels 38-40).
 const photoMarkingApiLevel = 40;
 
-/// Turning a photo on the server (api4webtrees MediaRotate).
-const photoRotateApiLevel = 41;
+/// Turning a photo on the server (api4webtrees MediaRotate): a new file, through pending changes.
+const photoRotateApiLevel = 69;
 
 /// Writing the parts of a name (GIVN, SURN ...) on their own (api4webtrees 1.29.0, issue #28).
 const namePartsApiLevel = 46;

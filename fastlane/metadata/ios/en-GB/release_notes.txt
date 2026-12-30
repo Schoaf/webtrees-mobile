@@ -1,2 +1,1 @@
-- Easy sign-in with fingerprint or Face ID
-- Supports your system's password manager
+- Turn photos: one tap and the picture is the right way up – marked people turn along (requires api4webtrees 1.49)

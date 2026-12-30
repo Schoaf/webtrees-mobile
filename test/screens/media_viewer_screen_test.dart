@@ -435,9 +435,22 @@ void main() {
       expect(find.text('Anna Muster markiert.'), findsOneWidget, reason: 'already her profile photo: no question');
     });
 
-    testWidgets('turns the photo on the server, from the menu (#40)', (tester) async {
-      when(() => client.postMediaRotate('Famtree', 'M1', quarterTurns: 1)).thenAnswer((_) async => {'ok': true});
-      await pumpViewer(tester, [_photo('M1', isPrimary: true)], apiLevel: 41);
+    Finder imageOf(String url) =>
+        find.byWidgetPredicate((widget) => widget is Image && widget.image is NetworkImage && (widget.image as NetworkImage).url == url);
+
+    Future<void> turn(WidgetTester tester, {required bool isPending}) async {
+      when(
+        () => client.postMediaRotate('Famtree', 'M1', quarterTurns: 1),
+      ).thenAnswer((_) async => {'ok': true, 'pending': isPending, 'file': 'M1-turned.jpg'});
+      await pumpViewer(tester, [_photo('M1', isPrimary: true)], apiLevel: 69);
+      when(() => client.mediaObject('Famtree', 'M1')).thenAnswer(
+        (_) async => {
+          ...object([]),
+          'files': [
+            {'file': 'https://example.org/M1-turned.jpg', 'thumb': 'https://example.org/M1-turned-thumb.jpg'},
+          ],
+        },
+      );
 
       await tester.tap(find.byKey(const Key('photoMenu')));
       await tester.pumpAndSettle();
@@ -445,11 +458,22 @@ void main() {
       await tester.pumpAndSettle();
 
       verify(() => client.postMediaRotate('Famtree', 'M1', quarterTurns: 1)).called(1);
+    }
+
+    testWidgets('turns the photo on the server and shows the new file (#40)', (tester) async {
+      await turn(tester, isPending: false);
       expect(find.text('Foto gedreht.'), findsOneWidget);
+      expect(imageOf('https://example.org/M1-turned.jpg'), findsOneWidget);
+      expect(imageOf('https://example.org/M1.jpg'), findsNothing);
+    });
+
+    testWidgets('a turn waiting for approval says so', (tester) async {
+      await turn(tester, isPending: true);
+      expect(find.text('Foto gedreht – wartet auf Freigabe.'), findsOneWidget);
     });
 
     testWidgets('no turning on a server without it', (tester) async {
-      await pumpViewer(tester, [_photo('M1', isPrimary: true)], apiLevel: 40);
+      await pumpViewer(tester, [_photo('M1', isPrimary: true)], apiLevel: 68);
       await tester.tap(find.byKey(const Key('photoMenu')));
       await tester.pumpAndSettle();
       expect(find.text('Drehen'), findsNothing);

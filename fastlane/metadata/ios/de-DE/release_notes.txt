@@ -1,2 +1,1 @@
-- Einfache Anmeldung per Fingerabdruck oder Face ID
-- Unterstützt den Passwort-Manager des Systems
+- Fotos drehen: ein Tipp, und das Bild steht richtig – markierte Personen drehen mit (benötigt api4webtrees 1.49)

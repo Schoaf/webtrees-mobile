@@ -36,6 +36,7 @@ library;
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -47,17 +48,46 @@ import 'package:webtrees_mobile/l10n/app_localizations.dart';
 import 'package:webtrees_mobile/repositories/quick_note_store.dart';
 import 'package:webtrees_mobile/screens/family_health/family_health_screen.dart';
 import 'package:webtrees_mobile/screens/home/home_screen.dart';
+import 'package:webtrees_mobile/screens/search/media_viewer_screen.dart';
 import 'package:webtrees_mobile/screens/search/person_detail_screen.dart';
 import 'package:webtrees_mobile/screens/search/search_screen.dart';
 import 'package:webtrees_mobile/screens/tree_view/tree_view_screen.dart';
 import 'package:webtrees_mobile/state/app_providers.dart';
+import 'package:webtrees_mobile/state/tree_generations.dart';
 import 'package:webtrees_mobile/theme/app_theme.dart' show AppColors, appFontFamily, buildAppTheme;
+import 'package:webtrees_mobile/widgets/cropped_photo.dart' show networkImageLoaderProvider;
 
 const bool _render = bool.fromEnvironment('RENDER_SCREENSHOTS');
 
 class MockWebtreesClient extends Mock implements WebtreesClient {}
 
 class MockQuickNoteStore extends Mock implements QuickNoteStore {}
+
+/// The tree with its colours by surname switched on, as if set in the profile.
+class _SurnameColorsOn extends TreeSurnameColorsNotifier {
+  @override
+  bool build() => true;
+}
+
+/// The photo for the photo screen: President Kennedy and his family at Hyannis Port, 1963,
+/// by Cecil W. Stoughton (White House) - public domain, from Wikimedia Commons, cut to the family:
+/// https://commons.wikimedia.org/wiki/File:Kennedy_Family_with_Dogs_During_a_Weekend_at_Hyannisport_1963-crop.png
+const _photoPath = 'test/screenshots/kennedy_hyannisport_1963.jpg';
+const _photoUrl = 'https://example.org/kennedy_hyannisport_1963.jpg';
+
+/// Puts the photo into the image cache under its URL, so `Image.network` shows it without
+/// a network - decoding is real async work, see the file-level comment.
+Future<ui.Image> _cachePhoto(WidgetTester tester) async {
+  final image = (await tester.runAsync(() async {
+    final codec = await ui.instantiateImageCodec(File(_photoPath).readAsBytesSync());
+    return (await codec.getNextFrame()).image;
+  }))!;
+  PaintingBinding.instance.imageCache.putIfAbsent(
+    const NetworkImage(_photoUrl, headers: <String, String>{}),
+    () => OneFrameImageStreamCompleter(SynchronousFuture(ImageInfo(image: image.clone()))),
+  );
+  return image;
+}
 
 /// One store target: the exact physical pixel size to render at, and the
 /// devicePixelRatio used to get there (physicalSize == logicalSize *
@@ -772,6 +802,90 @@ void main() {
           screen: const TreeViewScreen(xref: 'I1'),
           name: 'tree_view',
           target: target,
+        );
+      }
+
+      // The same tree, coloured by surname: who belongs to which family line - the mother
+      // with her own surname, so three lines meet.
+      when(() => client.individual('Famtree', 'I1')).thenAnswer((_) async {
+        final json = individualJson();
+        final parents = (json['parentFamilies'] as List<dynamic>).first as Map<String, dynamic>;
+        parents['wife'] = {...parents['wife'] as Map<String, dynamic>, 'name': 'Karolina Huber', 'sortName': 'Huber,Karolina'};
+        return json;
+      });
+      final coloured = ProviderContainer(
+        overrides: [
+          webtreesClientProvider.overrideWithValue(client),
+          treeSurnameColorsProvider.overrideWith(_SurnameColorsOn.new),
+        ],
+      );
+      addTearDown(coloured.dispose);
+
+      for (final (lang, target) in _allTargets) {
+        _lang = lang;
+        await _renderAndSave(
+          tester,
+          container: coloured,
+          screen: const TreeViewScreen(xref: 'I1'),
+          name: 'tree_colours',
+          target: target,
+          // The legend open: which colour is which surname.
+          afterPump: (tester) async {
+            await tester.tap(find.text(_t('Nachnamen', 'Surnames', 'Achternamen')));
+            await tester.pumpAndSettle();
+          },
+        );
+      }
+    }, skip: !_render);
+
+    testWidgets('PhotoViewer, people marked', (tester) async {
+      final image = await _cachePhoto(tester);
+      // Frames in pixels of the photo (1152 x 1348).
+      Map<String, dynamic> person(String xref, String name, int left, int top, int width, int height) => {
+        'xref': xref,
+        'name': name,
+        'crop': {'top': top, 'left': left, 'height': height, 'width': width},
+      };
+      when(() => client.mediaObject('Famtree', 'M1')).thenAnswer(
+        (_) async => {
+          'xref': 'M1',
+          'people': [
+            person('I2', 'John F. Kennedy', 96, 120, 176, 176),
+            person('I3', 'Jacqueline Kennedy', 488, 80, 176, 200),
+            person('I1', 'Caroline Kennedy', 784, 472, 240, 224),
+          ],
+        },
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          webtreesClientProvider.overrideWithValue(client),
+          apiLevelProvider.overrideWith((ref) async => photoRotateApiLevel),
+          networkImageLoaderProvider.overrideWithValue((_, _) async => image),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      for (final (lang, target) in _allTargets) {
+        _lang = lang;
+        await _renderAndSave(
+          tester,
+          container: container,
+          screen: const MediaViewerScreen(
+            personXref: 'I1',
+            personName: 'Caroline Kennedy',
+            photos: [
+              {'xref': 'M1', 'isImage': true, 'file': _photoUrl, 'thumb': _photoUrl, 'primary': true},
+            ],
+            canEdit: true,
+          ),
+          name: 'photos',
+          target: target,
+          // Marking: every frame with its name.
+          afterPump: (tester) async {
+            await tester.tap(find.byKey(const Key('markPeopleButton')));
+            await tester.pumpAndSettle();
+          },
         );
       }
     }, skip: !_render);

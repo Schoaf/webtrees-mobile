@@ -36,6 +36,8 @@ With the [webtrees-family-health](https://github.com/Schoaf/webtrees-family-heal
 - **Search** – live search with photos, lifespans and markers for deceased individuals; add a person right from the search
 - **Individuals** – all facts, parents/spouses/children/siblings; relatives open in place with undo/redo; ⋮ menu to ask for help, share as text or link, edit and add a person; copy any value
 - **Family tree view** – pannable view of parents, siblings, partners and children; tap to move through the tree, undo/redo, back to the start person in one tap
+- **Colours by surname** – the tree coloured by family line, with a legend of the surnames in view; which surnames share a colour (same name, similar spelling or same sound) is set in My account
+- **Photos** – swipe through a person's photos; take or pick several at once with title and description; mark the people on a group photo and frame each one's part, which becomes their profile picture; turn a photo taken the wrong way round
 - **Edit** – edit facts and photos, add individuals and facts with place autocompletion; changes go through webtrees moderation
 - **Offline notes** – facts recorded without a connection are kept and synchronised later
 - **Family health** – the family's health history by category, filterable, and the tree with everyone without an illness faded; record an illness at a person (needs [webtrees-family-health](https://github.com/Schoaf/webtrees-family-health))
@@ -48,6 +50,8 @@ With the [webtrees-family-health](https://github.com/Schoaf/webtrees-family-heal
 <img src="docs/screenshots/search.png" width="150" alt="Search">
 <img src="docs/screenshots/person_detail.png" width="150" alt="Individual">
 <img src="docs/screenshots/tree_view.png" width="150" alt="Family tree view">
+<img src="docs/screenshots/tree_colours.png" width="150" alt="Family tree coloured by surname">
+<img src="docs/screenshots/photos.png" width="150" alt="People marked on a photo">
 <img src="docs/screenshots/account.png" width="150" alt="My account">
 </p>
 
@@ -65,6 +69,8 @@ Flutter, Riverpod, `dio`, `sqflite`. A local dev server is configured in [`lib/s
 | api4webtrees – welcome text, registration settings, changing your name | **1.14.0** |
 | api4webtrees – "waiting for approval" marker | **1.15.0** |
 | api4webtrees – hiding links to disabled modules | **1.18.2** |
+| api4webtrees – marking people on photos, profile picture from a frame | **1.24.0** (API level 40) |
+| api4webtrees – turning a photo | **1.49.0** (API level 69) |
 | Family health | the [webtrees-family-health](https://github.com/Schoaf/webtrees-family-health) module |
 | Registering inside the app | only the fork [Schoaf/api4webtrees](https://github.com/Schoaf/api4webtrees); elsewhere "Register" opens the site's registration page |
 

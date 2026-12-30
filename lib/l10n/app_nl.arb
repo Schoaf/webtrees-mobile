@@ -345,6 +345,7 @@
   "searchOtherPerson": "Iemand anders zoeken …",
   "rotatePhotoTooltip": "Draaien",
   "photoTurned": "Foto gedraaid.",
+  "photoTurnedPending": "Foto gedraaid – wacht op goedkeuring.",
   "unlinkPerson": "Koppeling verwijderen",
   "setFrame": "Kader plaatsen",
   "withoutFrame": "Zonder kader",
