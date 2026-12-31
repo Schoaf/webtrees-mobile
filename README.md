@@ -44,7 +44,7 @@ With the [webtrees-family-health](https://github.com/Schoaf/webtrees-family-heal
 - **My account** – name, linked individual, start person
 - **Legal notice and privacy policy** – the website's own legal pages on the sign-in screen and in My account: webtrees' privacy policy or those of third-party modules such as [hh_legal_notice](https://github.com/hartenthaler/hh_legal_notice), also pages outside webtrees; any module that follows the [legal links contract](https://github.com/hartenthaler/hh_legal_notice/blob/main/docs/legal-links-contract.md) is shown without a change to the app
 - **Diagnostic log** – off until you turn it on (in My account or on the sign-in screen); records errors and connections – never contents, passwords or cookies – and sends them via the share sheet
-- **English, German and Dutch** – follows the device language or can be picked in My account
+- **English, German, Dutch and Spanish** – follows the device language or can be picked in My account
 
 <p>
 <img src="docs/screenshots/home.png" width="150" alt="Home">
