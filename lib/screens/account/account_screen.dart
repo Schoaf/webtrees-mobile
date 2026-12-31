@@ -14,6 +14,7 @@ import '../../utils/device_size.dart';
 import '../../utils/open_links_offer.dart';
 import '../../utils/tab_navigation.dart';
 import '../../widgets/diagnostic_log_settings.dart';
+import '../../widgets/legal_link_buttons.dart';
 import '../../widgets/copyable_error_text.dart';
 import '../../widgets/person_card.dart';
 import '../../widgets/tablet_bounded_body.dart';
@@ -540,18 +541,7 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
                             label: Text(l10n.openFullWebsite),
                           ),
                           const SizedBox(height: 4),
-                          if (isModuleAvailable(ref, privacyPolicyModule))
-                            TextButton.icon(
-                              onPressed: () => launchUrl(
-                                siteUrl(privacyPolicyUrl(ref), mobile: true),
-                                mode: LaunchMode.externalApplication,
-                              ),
-                              icon: const Icon(
-                                Icons.privacy_tip_outlined,
-                                size: 16,
-                              ),
-                              label: Text(l10n.privacyPolicy),
-                            ),
+                          ...legalLinkButtons(context, ref),
                           if (_appVersion != null) ...[
                             const SizedBox(height: 12),
                             Text(

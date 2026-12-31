@@ -208,6 +208,51 @@ final availableModulesProvider = FutureProvider<Set<String>?>((ref) async {
   }
 });
 
+/// A legal page of the website's operator (Info `legalLinks`, api4webtrees
+/// API level 70): legal notice, privacy policy and the like - whichever
+/// module or page provides it.
+class LegalLink {
+  const LegalLink({required this.types, required this.title, required this.url});
+
+  /// What the page covers: `imprint`, `privacy`, `terms` ... (several possible).
+  final List<String> types;
+  final String title;
+  final Uri url;
+}
+
+/// The legal pages from an Info answer; null when the server doesn't say
+/// (older api4webtrees) - callers then show the privacy policy as before.
+/// Entries without a title or an http(s) address are skipped.
+List<LegalLink>? parseLegalLinks(Map<String, dynamic> info) {
+  final links = info['legalLinks'];
+  if (links is! List) return null;
+  final result = <LegalLink>[];
+  for (final link in links.whereType<Map<String, dynamic>>()) {
+    final title = link['title'];
+    final url = Uri.tryParse(link['url'] as String? ?? '');
+    if (title is! String || title.isEmpty || url == null || !(url.isScheme('http') || url.isScheme('https'))) {
+      continue;
+    }
+    final types = link['types'];
+    result.add(LegalLink(types: types is List ? types.whereType<String>().toList() : const [], title: title, url: url));
+  }
+  return result;
+}
+
+/// The website's legal pages ([parseLegalLinks]), also without signing in.
+/// Null while loading, on error, or from a server too old to say.
+final legalLinksProvider = FutureProvider<List<LegalLink>?>((ref) async {
+  final client = ref.watch(webtreesClientProvider);
+  final tree = ref.watch(treeNameProvider);
+  ref.watch(authControllerProvider.select((auth) => auth.loggedIn)); // webtrees' privacy policy depends on the user
+  try {
+    return parseLegalLinks(await client.info(tree.isEmpty ? null : tree));
+  } catch (error, stackTrace) {
+    DiagnosticLog.instance.error('app_providers', error, stackTrace);
+    return null;
+  }
+});
+
 /// The api4webtrees API level of the server, null while loading or offline.
 final apiLevelProvider = FutureProvider<int?>((ref) async {
   final client = ref.watch(webtreesClientProvider);

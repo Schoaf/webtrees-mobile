@@ -42,6 +42,7 @@ With the [webtrees-family-health](https://github.com/Schoaf/webtrees-family-heal
 - **Offline notes** – facts recorded without a connection are kept and synchronised later
 - **Family health** – the family's health history by category, filterable, and the tree with everyone without an illness faded; record an illness at a person (needs [webtrees-family-health](https://github.com/Schoaf/webtrees-family-health))
 - **My account** – name, linked individual, start person
+- **Legal notice and privacy policy** – the website's own legal pages on the sign-in screen and in My account: webtrees' privacy policy or those of third-party modules such as [hh_legal_notice](https://github.com/hartenthaler/hh_legal_notice), also pages outside webtrees; any module that follows the [legal links contract](https://github.com/hartenthaler/hh_legal_notice/blob/main/docs/legal-links-contract.md) is shown without a change to the app
 - **Diagnostic log** – off until you turn it on (in My account or on the sign-in screen); records errors and connections – never contents, passwords or cookies – and sends them via the share sheet
 - **English, German and Dutch** – follows the device language or can be picked in My account
 
@@ -71,6 +72,7 @@ Flutter, Riverpod, `dio`, `sqflite`. A local dev server is configured in [`lib/s
 | api4webtrees – hiding links to disabled modules | **1.18.2** |
 | api4webtrees – marking people on photos, profile picture from a frame | **1.24.0** (API level 40) |
 | api4webtrees – turning a photo | **1.49.0** (API level 69) |
+| api4webtrees – legal notice and privacy policy from third-party modules (otherwise webtrees' own privacy policy) | **1.50.0** (API level 70) |
 | Family health | the [webtrees-family-health](https://github.com/Schoaf/webtrees-family-health) module |
 | Registering inside the app | only the fork [Schoaf/api4webtrees](https://github.com/Schoaf/api4webtrees); elsewhere "Register" opens the site's registration page |
 

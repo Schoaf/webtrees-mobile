@@ -109,6 +109,36 @@ void main() {
     });
   });
 
+  group('parseLegalLinks', () {
+    test('is null when the server does not say (older api4webtrees)', () {
+      expect(parseLegalLinks({'api': 69}), isNull);
+    });
+
+    test('reads types, title and url, and skips entries without title or http(s) address', () {
+      final links = parseLegalLinks({
+        'legalLinks': [
+          {
+            'types': ['imprint', 'privacy'],
+            'title': 'Impressum und Datenschutzerklärung',
+            'url': 'https://example.org/impressum',
+          },
+          {'types': ['terms'], 'title': '', 'url': 'https://example.org/terms'},
+          {'types': ['privacy'], 'title': 'Datenschutz', 'url': 'javascript:alert(1)'},
+          {'title': 'Ohne Art', 'url': 'http://example.org/x'},
+        ],
+      })!;
+
+      expect(links.map((link) => link.title), ['Impressum und Datenschutzerklärung', 'Ohne Art']);
+      expect(links.first.types, ['imprint', 'privacy']);
+      expect(links.first.url, Uri.parse('https://example.org/impressum'));
+      expect(links.last.types, isEmpty);
+    });
+
+    test('an empty list means the website offers none', () {
+      expect(parseLegalLinks({'legalLinks': <dynamic>[]}), isEmpty);
+    });
+  });
+
   group('privacyPolicyUrl', () {
     testWidgets('builds the module route for the current tree against the current server', (tester) async {
       late String url;

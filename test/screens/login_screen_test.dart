@@ -156,6 +156,29 @@ void main() {
     expect(find.text('Datenschutz'), findsNothing);
   });
 
+  testWidgets('shows the legal pages the server lists instead of the privacy-policy module', (tester) async {
+    final info = {
+      'legalLinks': [
+        {
+          'types': ['imprint', 'privacy'],
+          'title': 'Impressum und Datenschutzerklärung',
+          'url': 'https://example.org/impressum',
+        },
+      ],
+      'trees': [
+        {'name': 'Famtree', 'availableModules': <String>['privacy-policy']},
+      ],
+    };
+    when(() => client.info('Famtree', lang: any(named: 'lang'))).thenAnswer((_) async => info);
+    when(() => client.info('Famtree')).thenAnswer((_) async => info);
+
+    await pumpScreen(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Impressum und Datenschutzerklärung'), findsOneWidget);
+    expect(find.text('Datenschutz'), findsNothing);
+  });
+
   testWidgets('shows the app version once PackageInfo resolves', (tester) async {
     when(() => client.info('Famtree', lang: any(named: 'lang'))).thenAnswer((_) async => {'api': 99, 'trees': <dynamic>[]});
 
@@ -216,20 +239,20 @@ void main() {
   });
 
   testWidgets('the username is trimmed before being sent to login()', (tester) async {
-    // info() is called 3 times end to end: once by LoginScreen's own
-    // initState (tree title), then twice inside AuthController.login()
-    // (CSRF setup, then the post-login loggedIn check) - only the last of
-    // those needs a 'user' object.
-    var infoCallCount = 0;
+    // Only the Info after login() needs a 'user' object - before it, the
+    // screen and its providers (tree title, modules, legal links) ask too.
+    var isLoginCalled = false;
     when(() => client.info('Famtree', lang: any(named: 'lang'))).thenAnswer((_) async {
-      infoCallCount++;
-      if (infoCallCount < 3) return {'api': 99, 'trees': <dynamic>[]};
+      if (!isLoginCalled) return {'api': 99, 'trees': <dynamic>[]};
       return {
         'trees': <dynamic>[],
         'user': {'loggedIn': true, 'userName': 'alice', 'realName': 'Alice A.'},
       };
     });
-    when(() => client.login(username: 'alice', password: 'secret')).thenAnswer((_) async => true);
+    when(() => client.login(username: 'alice', password: 'secret')).thenAnswer((_) async {
+      isLoginCalled = true;
+      return true;
+    });
     when(() => client.sessionCookie).thenReturn('wtcookie=abc');
 
     await pumpScreen(tester);
