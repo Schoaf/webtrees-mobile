@@ -72,6 +72,8 @@ void main() {
     when(() => client.usePrettyUrls).thenReturn(false);
     biometrics = MockBiometricAuthService();
     when(() => client.imageHeaders).thenReturn(<String, String>{});
+    // No push module on the server.
+    when(() => client.pushStatus(any())).thenThrow(const UnexpectedResponseException(404));
     when(() => biometrics.isDeviceSupported()).thenAnswer((_) async => false);
     container = ProviderContainer(
       overrides: [

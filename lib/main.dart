@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:app_links/app_links.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +16,7 @@ import 'screens/search/search_screen.dart';
 import 'screens/tree_picker/tree_picker_screen.dart';
 import 'screens/tree_view/my_tree_view_screen.dart';
 import 'services/diagnostic_log.dart';
+import 'services/push_service.dart';
 import 'state/app_providers.dart';
 import 'state/language.dart';
 import 'theme/app_theme.dart';
@@ -49,6 +52,8 @@ Future<void> main() async {
       child: const StammbaumApp(),
     ),
   );
+  // Only if the user switched push notifications on.
+  unawaited(PushService.instance.startIfOn());
 }
 
 /// Sends crashes, uncaught errors and the app's own output (debugPrint) to

@@ -13,6 +13,7 @@ import '../services/biometric_auth_service.dart';
 import 'language.dart';
 import '../utils/webtrees_url.dart';
 import '../services/diagnostic_log.dart';
+import '../services/push_service.dart';
 
 const _secureStorage = FlutterSecureStorage();
 
@@ -622,6 +623,8 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<void> logout() async {
+    // While the session still exists: the site stops sending to this device.
+    await PushService.instance.switchOff(ref.read(webtreesClientProvider));
     await forgetDevice();
     ref.read(webtreesClientProvider).clearSession();
     await _secureStorage.delete(key: 'wt_session_cookie');

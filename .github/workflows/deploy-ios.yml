@@ -43,6 +43,18 @@ jobs:
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
 
+      # The notification service extension (push notifications) has its own
+      # bundle id and profile; must match its PROVISIONING_PROFILE_SPECIFIER.
+      - name: Download provisioning profile of the notification extension
+        id: extension_profiles
+        uses: apple-actions/download-provisioning-profiles@v7
+        with:
+          bundle-id: net.webtrees.webtreesmobile.NotificationService
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+
       # Manual signing (not automatic) since there's no interactive Xcode
       # account session on the runner. There can be more than one ACTIVE
       # App Store profile for this bundle id (e.g. an old Xcode-managed one
@@ -55,11 +67,18 @@ jobs:
       - name: Write ExportOptions.plist
         env:
           PROFILES_JSON: ${{ steps.profiles.outputs.profiles }}
+          EXTENSION_PROFILES_JSON: ${{ steps.extension_profiles.outputs.profiles }}
         run: |
           PROFILE_NAME=$(python3 -c "
           import json, os
           profiles = json.loads(os.environ['PROFILES_JSON'])
           match = next(p for p in profiles if p['name'] == 'webtrees-mobile CI App Store')
+          print(match['name'])
+          ")
+          EXTENSION_PROFILE_NAME=$(python3 -c "
+          import json, os
+          profiles = json.loads(os.environ['EXTENSION_PROFILES_JSON'])
+          match = next(p for p in profiles if p['name'] == 'webtrees-mobile NSE CI App Store')
           print(match['name'])
           ")
           cat > ios/ExportOptions.plist <<PLIST
@@ -81,6 +100,8 @@ jobs:
             <dict>
               <key>net.webtrees.webtreesmobile</key>
               <string>$PROFILE_NAME</string>
+              <key>net.webtrees.webtreesmobile.NotificationService</key>
+              <string>$EXTENSION_PROFILE_NAME</string>
             </dict>
           </dict>
           </plist>

@@ -14,6 +14,7 @@ import '../../utils/device_size.dart';
 import '../../utils/open_links_offer.dart';
 import '../../utils/tab_navigation.dart';
 import '../../widgets/diagnostic_log_settings.dart';
+import '../../widgets/push_settings.dart';
 import '../../widgets/legal_link_buttons.dart';
 import '../../widgets/copyable_error_text.dart';
 import '../../widgets/person_card.dart';
@@ -526,6 +527,8 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
                               },
                             ),
                           ],
+                          // Only where the site has the push module.
+                          const PushSettings(),
                           const SizedBox(height: 12),
                           DiagnosticLogSettings(serverUrl: ref.read(serverUrlProvider)),
                           const SizedBox(height: 12),

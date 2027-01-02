@@ -23,6 +23,9 @@ Duration? _durationOf(RequestOptions options) => switch (options.extra[_kStarted
 /// Route name of the family-health module (folder `family-health`).
 const familyHealthModuleSlug = '_family-health_';
 
+/// Route name of the push module (folder `webtrees-mobile-push`).
+const pushModuleSlug = '_webtrees-mobile-push_';
+
 /// Talks to a webtrees instance's `api4webtrees` module.
 ///
 /// webtrees uses session-cookie auth (`GET Info` for a CSRF token, `POST
@@ -822,6 +825,67 @@ class WebtreesClient {
   /// The module's categories (`[{id, name}]`, names in the user's language) and its catalog of illnesses.
   Future<Map<String, dynamic>> familyHealthCatalog(String tree) async {
     final response = await _dio.getUri(_moduleUri('Catalog', tree, null, familyHealthModuleSlug));
+    return _json(response);
+  }
+
+  // --- webtrees-mobile-push: push notifications (separate, optional module) ---
+
+  /// `GET Status`: whether the site can send pushes, the user's devices
+  /// (`isThisDevice` for [deviceId]) and the events with their switch.
+  /// Throws [UnexpectedResponseException] (404) without the module.
+  Future<Map<String, dynamic>> pushStatus(String? deviceId) async {
+    final response = await _dio.getUri(_moduleUri('Status', null, {'device_id': ?deviceId}, pushModuleSlug));
+    return _json(response);
+  }
+
+  /// `POST Register`: how the site reaches this device through the relay.
+  Future<Map<String, dynamic>> pushRegister({
+    required String deviceId,
+    required String deviceSecret,
+    required String publicKey,
+    required String platform,
+    required String name,
+  }) async {
+    final response = await _dio.postUri(
+      _moduleUri('Register', null, null, pushModuleSlug),
+      data: {
+        'device_id': deviceId,
+        'device_secret': deviceSecret,
+        'public_key': publicKey,
+        'platform': platform,
+        'name': name,
+      },
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// `POST Unregister`: the site forgets this device.
+  Future<Map<String, dynamic>> pushUnregister(String deviceId) async {
+    final response = await _dio.postUri(
+      _moduleUri('Unregister', null, null, pushModuleSlug),
+      data: {'device_id': deviceId},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// `POST Events`: switches single events on or off, e.g. `{'message': false}`.
+  Future<Map<String, dynamic>> pushEvents(Map<String, bool> events) async {
+    final response = await _dio.postUri(
+      _moduleUri('Events', null, null, pushModuleSlug),
+      data: {'events': events},
+      options: Options(contentType: Headers.jsonContentType),
+    );
+    return _json(response);
+  }
+
+  /// `POST Test`: a notification to all of the user's devices.
+  Future<Map<String, dynamic>> pushTest() async {
+    final response = await _dio.postUri(
+      _moduleUri('Test', null, null, pushModuleSlug),
+      options: Options(contentType: Headers.jsonContentType),
+    );
     return _json(response);
   }
 
